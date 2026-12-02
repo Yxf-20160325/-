@@ -185,6 +185,24 @@
             font-weight: 500;
         }
 
+        /* ===== 用户设置管理：内部标签页 ===== */
+        .us-tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 2px solid #dee2e6; margin-bottom: 16px; }
+        .us-tab { padding: 8px 12px; border: none; background: transparent; cursor: pointer; font-size: 13px; color: #495057; border-bottom: 2px solid transparent; margin-bottom: -2px; transition: all .15s; }
+        .us-tab:hover { color: #667eea; }
+        .us-tab.active { color: #667eea; border-bottom-color: #667eea; font-weight: 600; }
+        .us-panel { display: none; min-height: 200px; }
+        .us-panel.active { display: block; }
+        .us-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 4px; border-bottom: 1px solid #f1f3f5; flex-wrap: wrap; }
+        .us-row label { font-size: 14px; color: #333; }
+        .us-row input[type=checkbox] { width: 18px; height: 18px; margin: 0; cursor: pointer; flex-shrink: 0; }
+        .us-row input[type=range] { flex: 1; min-width: 120px; max-width: 220px; }
+        .us-row select, .us-row input[type=text], .us-row input[type=number] { width: 190px; padding: 7px 9px; border: 1px solid #dee2e6; border-radius: 6px; font-size: 14px; outline: none; }
+        .us-row select:focus, .us-row input:focus { border-color: #667eea; }
+        .us-val { min-width: 52px; text-align: right; font-size: 13px; color: #667eea; font-weight: 600; }
+        body.dark-mode .us-row label { color: #e9ecef; }
+        body.dark-mode .us-row { border-bottom-color: #495057; }
+        body.dark-mode .us-row select, body.dark-mode .us-row input[type=text], body.dark-mode .us-row input[type=number] { background: #2d3748; color: #e9ecef; border-color: #495057; }
+
         .user-actions {
             display: flex;
             gap: 10px;
@@ -2652,131 +2670,78 @@
             <div class="section">
                 <h3>用户设置控制</h3>
                 <div id="userSettingsForm" style="display: none;">
-                    <h4>编辑用户设置 - <span id="selectedUsername"></span></h4>
-                    <div class="input-group">
-                        <label>锁定用户设置</label>
-                        <input type="checkbox" id="lockUserSettings">
-                        <span class="help-text">锁定后用户将无法修改自己的设置</span>
+                    <h4 style="margin:0 0 14px;font-size:17px;">编辑用户设置 - <span id="selectedUsername" style="color:#667eea;"></span></h4>
+                    <div class="us-tabs">
+                        <button type="button" class="us-tab active" onclick="switchUserSettingsTab('us-lock',this)">🔒 锁定控制</button>
+                        <button type="button" class="us-tab" onclick="switchUserSettingsTab('us-general',this)">⚙️ 常规</button>
+                        <button type="button" class="us-tab" onclick="switchUserSettingsTab('us-notify',this)">🔔 通知</button>
+                        <button type="button" class="us-tab" onclick="switchUserSettingsTab('us-privacy',this)">🔐 隐私</button>
+                        <button type="button" class="us-tab" onclick="switchUserSettingsTab('us-video',this)">📹 视频</button>
+                        <button type="button" class="us-tab" onclick="switchUserSettingsTab('us-audio',this)">🎧 通话音频</button>
+                        <button type="button" class="us-tab" onclick="switchUserSettingsTab('us-subtitle',this)">📝 字幕</button>
+                        <button type="button" class="us-tab" onclick="switchUserSettingsTab('us-ai',this)">🤖 AI聊天</button>
                     </div>
-                    <div class="input-group">
-                        <label>自定义锁定提示</label>
-                        <input type="text" id="customLockMessage" placeholder="设置已被管理员锁定">
+                    <div class="us-panel active" id="us-lock">
+                        <div class="us-row"><label>锁定用户设置</label><input type="checkbox" id="us_locked"></div>
+                        <div class="us-row"><label>自定义锁定提示</label><input type="text" id="us_lockMessage" placeholder="设置已被管理员锁定"></div>
+                        <p class="help-text" style="margin-top:12px;">锁定后该用户将无法在客户端修改自己的设置。</p>
                     </div>
-                    
-                    <h4 style="margin-top: 20px;">直接修改用户设置</h4>
-                    <div class="input-group">
-                        <label>翻译目标语言</label>
-                        <select id="userTargetLanguage">
-                            <option value="zh">中文</option>
-                            <option value="en">English</option>
-                            <option value="ja">日本語</option>
-                            <option value="ko">한국어</option>
-                            <option value="fr">Français</option>
-                            <option value="de">Deutsch</option>
-                            <option value="es">Español</option>
-                            <option value="ru">Русский</option>
-                        </select>
+                    <div class="us-panel" id="us-general">
+                        <div class="us-row"><label>翻译目标语言</label><select id="us_targetLanguage"><option value="zh">中文</option><option value="en">English</option><option value="ja">日本語</option><option value="ko">한국어</option><option value="fr">Français</option><option value="de">Deutsch</option><option value="es">Español</option><option value="ru">Русский</option></select></div>
+                        <div class="us-row"><label>自动翻译所有消息</label><input type="checkbox" id="us_autoTranslate"></div>
+                        <div class="us-row"><label>开发者模式</label><input type="checkbox" id="us_developerMode"></div>
+                        <div class="us-row"><label>界面语言</label><select id="us_interfaceLanguage"><option value="zh">中文</option><option value="en">English</option></select></div>
+                        <div class="us-row"><label>自动检测浏览器语言</label><input type="checkbox" id="us_autoDetectLanguage"></div>
                     </div>
-                    <div class="input-group">
-                        <label>自动翻译所有消息</label>
-                        <input type="checkbox" id="userAutoTranslate">
+                    <div class="us-panel" id="us-notify">
+                        <div class="us-row"><label>声音通知</label><input type="checkbox" id="us_soundNotification"></div>
+                        <div class="us-row"><label>@提及通知</label><input type="checkbox" id="us_mentionNotification"></div>
+                        <div class="us-row"><label>震动通知</label><input type="checkbox" id="us_vibrateNotification"></div>
+                        <div class="us-row"><label>用户加入通知</label><input type="checkbox" id="us_joinNotification"></div>
+                        <div class="us-row"><label>推送通知</label><input type="checkbox" id="us_pushNotification"></div>
                     </div>
-                    <div class="input-group">
-                        <label>声音通知</label>
-                        <input type="checkbox" id="userSoundNotification">
+                    <div class="us-panel" id="us-privacy">
+                        <div class="us-row"><label>谁可添加我为好友</label><select id="us_friendRequestSetting"><option value="everyone">所有人</option><option value="contacts">仅联系人</option><option value="none">无人</option></select></div>
+                        <div class="us-row"><label>谁可以给我发消息</label><select id="us_messageSetting"><option value="everyone">所有人</option><option value="friends">仅好友</option><option value="none">无人</option></select></div>
+                        <div class="us-row"><label>谁可查看我的在线状态</label><select id="us_onlineStatusSetting"><option value="everyone">所有人</option><option value="friends">仅好友</option><option value="none">无人</option></select></div>
+                        <div class="us-row"><label>谁可以发起通话</label><select id="us_callSetting"><option value="everyone">所有人</option><option value="friends">仅好友</option><option value="none">无人</option></select></div>
+                        <div class="us-row"><label>显示已读回执</label><input type="checkbox" id="us_readReceipts"></div>
+                        <div class="us-row"><label>显示输入状态</label><input type="checkbox" id="us_typingIndicator"></div>
                     </div>
-                    <div class="input-group">
-                        <label>@提及通知</label>
-                        <input type="checkbox" id="userMentionNotification">
+                    <div class="us-panel" id="us-video">
+                        <div class="us-row"><label>本地视频镜像显示</label><input type="checkbox" id="us_mirrorVideo"></div>
+                        <div class="us-row"><label>对方视频镜像显示</label><input type="checkbox" id="us_remoteMirrorVideo"></div>
+                        <div class="us-row"><label>画面亮度</label><input type="range" id="us_myVideoBrightness" min="0" max="3" step="0.1" oninput="document.getElementById('us_myVideoBrightness_v').textContent=this.value+''"><span class="us-val" id="us_myVideoBrightness_v"></span></div>
+                        <div class="us-row"><label>画面对比度</label><input type="range" id="us_myVideoContrast" min="0" max="2.5" step="0.1" oninput="document.getElementById('us_myVideoContrast_v').textContent=this.value+''"><span class="us-val" id="us_myVideoContrast_v"></span></div>
+                        <div class="us-row"><label>画面饱和度</label><input type="range" id="us_myVideoSaturation" min="0" max="2" step="0.1" oninput="document.getElementById('us_myVideoSaturation_v').textContent=this.value+''"><span class="us-val" id="us_myVideoSaturation_v"></span></div>
+                        <div class="us-row"><label>画面曝光</label><input type="range" id="us_myVideoExposure" min="0" max="2" step="0.1" oninput="document.getElementById('us_myVideoExposure_v').textContent=this.value+''"><span class="us-val" id="us_myVideoExposure_v"></span></div>
+                        <div class="us-row"><label>视频比特率 (kbps)</label><input type="number" id="us_videoBitrate" min="500" max="10000" step="100"></div>
+                        <div class="us-row"><label>启用 WebcastMate 虚拟摄像头</label><input type="checkbox" id="us_enableWebcastMate"></div>
                     </div>
-                    
-                    <h4 style="margin-top: 20px;">视频设置</h4>
-                    <div class="input-group">
-                        <label>开发者模式</label>
-                        <input type="checkbox" id="userDeveloperMode">
+                    <div class="us-panel" id="us-audio">
+                        <div class="us-row"><label>共享屏幕时自动调整音量</label><input type="checkbox" id="us_autoAdjustVolume"></div>
+                        <div class="us-row"><label>说话检测阈值</label><input type="range" id="us_speakingThreshold" min="0" max="100" step="5" oninput="document.getElementById('us_speakingThreshold_v').textContent=this.value+''"><span class="us-val" id="us_speakingThreshold_v"></span></div>
+                        <div class="us-row"><label>音量降低比例</label><input type="range" id="us_volumeReduction" min="10" max="80" step="5" oninput="document.getElementById('us_volumeReduction_v').textContent=this.value+'%'"><span class="us-val" id="us_volumeReduction_v"></span></div>
+                        <div class="us-row"><label>音频比特率 (kbps)</label><input type="number" id="us_audioBitrate" min="32" max="320" step="32"></div>
+                        <div class="us-row"><label>浏览器回声消除</label><input type="checkbox" id="us_audioEchoCancellation"></div>
+                        <div class="us-row"><label>麦克风降噪</label><input type="checkbox" id="us_audioNoiseSuppression"></div>
+                        <div class="us-row"><label>自动增益控制</label><input type="checkbox" id="us_audioAutoGainControl"></div>
+                        <div class="us-row"><label>降噪强度</label><select id="us_noiseSuppressionLevel"><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></div>
+                        <div class="us-row"><label>软件级回声消除</label><input type="checkbox" id="us_softwareEchoCancellation"></div>
+                        <div class="us-row"><label>回声消除强度</label><select id="us_echoSuppressionLevel"><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></div>
                     </div>
-                    <div class="input-group">
-                        <label>本地视频镜像显示</label>
-                        <input type="checkbox" id="userMirrorVideo">
+                    <div class="us-panel" id="us-subtitle">
+                        <div class="us-row"><label>启用实时字幕</label><input type="checkbox" id="us_enableSubtitles"></div>
+                        <div class="us-row"><label>字幕字体大小</label><input type="range" id="us_subtitlesFontSize" min="12" max="24" step="1" oninput="document.getElementById('us_subtitlesFontSize_v').textContent=this.value+'px'"><span class="us-val" id="us_subtitlesFontSize_v"></span></div>
                     </div>
-                    <div class="input-group">
-                        <label>对方视频镜像显示</label>
-                        <input type="checkbox" id="userRemoteMirrorVideo">
+                    <div class="us-panel" id="us-ai">
+                        <div class="us-row"><label>启用 AI 聊天功能</label><input type="checkbox" id="us_enableAIChat"></div>
+                        <div class="us-row"><label>AI 模型</label><select id="us_aiModel"><option value="glm4">GLM-4 Flash</option><option value="deepseek">DeepSeek</option><option value="siliconflow">硅基流动</option><option value="custom">自定义API</option></select></div>
                     </div>
-                    
-                    <h4 style="margin-top: 20px;">通话设置</h4>
-                    <div class="input-group">
-                        <label>自动调整音量</label>
-                        <input type="checkbox" id="userAutoAdjustVolume">
-                    </div>
-                    <div class="input-group">
-                        <label>启用实时字幕</label>
-                        <input type="checkbox" id="userEnableSubtitles">
-                    </div>
-                    <div class="input-group">
-                        <label>说话检测阈值</label>
-                        <input type="range" id="userSpeakingThreshold" min="0" max="100" step="5" value="40">
-                        <span id="userSpeakingThresholdValue">40</span>
-                    </div>
-                    <div class="input-group">
-                        <label>音量降低比例</label>
-                        <input type="range" id="userVolumeReduction" min="10" max="80" step="5" value="30">
-                        <span id="userVolumeReductionValue">30%</span>
-                    </div>
-                    <div class="input-group">
-                        <label>字幕字体大小</label>
-                        <input type="range" id="userSubtitlesFontSize" min="12" max="24" step="1" value="16">
-                        <span id="userSubtitlesFontSizeValue">16px</span>
-                    </div>
-                    
-                    <h4 style="margin-top: 20px;">AI聊天设置</h4>
-                    <div class="input-group">
-                        <label>启用AI聊天功能</label>
-                        <input type="checkbox" id="userEnableAIChat">
-                    </div>
-                    <div class="input-group">
-                        <label>AI模型</label>
-                        <select id="userAiModel">
-                            <option value="glm4">GLM-4 Flash</option>
-                            <option value="deepseek">DeepSeek</option>
-                            <option value="siliconflow">硅基流动</option>
-                            <option value="custom">自定义API</option>
-                        </select>
-                    </div>
-                    
-                    <div class="input-group" style="margin-top: 20px;">
+                    <div class="input-group" style="margin-top:20px;display:flex;gap:10px;">
                         <button class="btn btn-primary" onclick="saveUserSettings()">保存设置</button>
                         <button class="btn btn-secondary" onclick="closeUserSettingsForm()">取消</button>
                     </div>
-                    
-                    <script>
-                        // 添加滑动条事件监听器
-                        document.addEventListener('DOMContentLoaded', function() {
-                            const speakingThreshold = document.getElementById('userSpeakingThreshold');
-                            const speakingThresholdValue = document.getElementById('userSpeakingThresholdValue');
-                            if (speakingThreshold && speakingThresholdValue) {
-                                speakingThreshold.addEventListener('input', function() {
-                                    speakingThresholdValue.textContent = this.value;
-                                });
-                            }
-                            
-                            const volumeReduction = document.getElementById('userVolumeReduction');
-                            const volumeReductionValue = document.getElementById('userVolumeReductionValue');
-                            if (volumeReduction && volumeReductionValue) {
-                                volumeReduction.addEventListener('input', function() {
-                                    volumeReductionValue.textContent = this.value + '%';
-                                });
-                            }
-                            
-                            const subtitlesFontSize = document.getElementById('userSubtitlesFontSize');
-                            const subtitlesFontSizeValue = document.getElementById('userSubtitlesFontSizeValue');
-                            if (subtitlesFontSize && subtitlesFontSizeValue) {
-                                subtitlesFontSize.addEventListener('input', function() {
-                                    subtitlesFontSizeValue.textContent = this.value + 'px';
-                                });
-                            }
-                        });
-                    </script>
                 </div>
             </div>
         </div>
@@ -8026,42 +7991,65 @@
             selectedUserIdForSettings = null;
         }
         
+        // ===== 用户设置管理：全部设置项定义 =====
+        var US_CHECKS = ['autoTranslate','developerMode','autoDetectLanguage','soundNotification','mentionNotification','vibrateNotification','joinNotification','pushNotification','readReceipts','typingIndicator','mirrorVideo','remoteMirrorVideo','enableWebcastMate','autoAdjustVolume','audioEchoCancellation','audioNoiseSuppression','audioAutoGainControl','softwareEchoCancellation','enableSubtitles','enableAIChat'];
+        var US_SELECTS = ['targetLanguage','interfaceLanguage','friendRequestSetting','messageSetting','onlineStatusSetting','callSetting','noiseSuppressionLevel','echoSuppressionLevel','aiModel'];
+        var US_NUMBERS = ['myVideoBrightness','myVideoContrast','myVideoSaturation','myVideoExposure','videoBitrate','speakingThreshold','volumeReduction','audioBitrate','subtitlesFontSize'];
+        var US_RANGE_UNITS = { volumeReduction: '%', subtitlesFontSize: 'px' };
+        var US_DEFAULTS = {
+            targetLanguage: 'zh', autoTranslate: false, developerMode: false,
+            interfaceLanguage: 'zh', autoDetectLanguage: true,
+            friendRequestSetting: 'everyone', messageSetting: 'everyone',
+            onlineStatusSetting: 'everyone', callSetting: 'everyone',
+            readReceipts: true, typingIndicator: true,
+            soundNotification: true, mentionNotification: true, vibrateNotification: true,
+            joinNotification: true, pushNotification: false,
+            mirrorVideo: true, remoteMirrorVideo: false,
+            myVideoBrightness: 1, myVideoContrast: 1, myVideoSaturation: 1, myVideoExposure: 1,
+            videoBitrate: 2000, enableWebcastMate: false,
+            autoAdjustVolume: true, speakingThreshold: 40, volumeReduction: 30, audioBitrate: 128,
+            audioEchoCancellation: true, audioNoiseSuppression: true, audioAutoGainControl: true,
+            noiseSuppressionLevel: 'medium', softwareEchoCancellation: true, echoSuppressionLevel: 'medium',
+            enableSubtitles: false, subtitlesFontSize: 16,
+            enableAIChat: false, aiModel: 'glm4'
+        };
+
+        function switchUserSettingsTab(tabId, btn) {
+            document.querySelectorAll('#userSettingsForm .us-panel').forEach(function (p) { p.classList.remove('active'); });
+            document.querySelectorAll('#userSettingsForm .us-tab').forEach(function (t) { t.classList.remove('active'); });
+            var panel = document.getElementById(tabId);
+            if (panel) panel.classList.add('active');
+            if (btn) btn.classList.add('active');
+        }
+
         function saveUserSettings() {
             if (!selectedUserIdForSettings) return;
-            
-            const lockUserSettings = document.getElementById('lockUserSettings').checked;
-            const customLockMessage = document.getElementById('customLockMessage').value.trim() || '设置已被管理员锁定';
-            
-            // 获取用户具体设置值
-            const userSettings = {
-                targetLanguage: document.getElementById('userTargetLanguage').value,
-                autoTranslate: document.getElementById('userAutoTranslate').checked,
-                soundNotification: document.getElementById('userSoundNotification').checked,
-                mentionNotification: document.getElementById('userMentionNotification').checked,
-                developerMode: document.getElementById('userDeveloperMode').checked,
-                mirrorVideo: document.getElementById('userMirrorVideo').checked,
-                remoteMirrorVideo: document.getElementById('userRemoteMirrorVideo').checked,
-                autoAdjustVolume: document.getElementById('userAutoAdjustVolume').checked,
-                enableSubtitles: document.getElementById('userEnableSubtitles').checked,
-                speakingThreshold: parseInt(document.getElementById('userSpeakingThreshold').value),
-                volumeReduction: parseInt(document.getElementById('userVolumeReduction').value),
-                subtitlesFontSize: parseInt(document.getElementById('userSubtitlesFontSize').value),
-                enableAIChat: document.getElementById('userEnableAIChat').checked,
-                aiModel: document.getElementById('userAiModel').value
-            };
-            
+            var userSettings = {};
+            US_CHECKS.forEach(function (k) {
+                var el = document.getElementById('us_' + k);
+                if (el) userSettings[k] = el.checked;
+            });
+            US_SELECTS.forEach(function (k) {
+                var el = document.getElementById('us_' + k);
+                if (el) userSettings[k] = el.value;
+            });
+            US_NUMBERS.forEach(function (k) {
+                var el = document.getElementById('us_' + k);
+                if (!el) return;
+                var v = parseFloat(el.value);
+                userSettings[k] = isNaN(v) ? US_DEFAULTS[k] : v;
+            });
             socket.emit('admin-set-user-settings', {
                 socketId: selectedUserIdForSettings,
                 settings: {
-                    locked: lockUserSettings,
-                    lockMessage: customLockMessage
+                    locked: document.getElementById('us_locked').checked,
+                    lockMessage: document.getElementById('us_lockMessage').value.trim() || '设置已被管理员锁定'
                 },
                 userSettings: userSettings
             });
-            
             closeUserSettingsForm();
         }
-        
+
         // 震动强度滑块事件监听
         document.addEventListener('DOMContentLoaded', function() {
             const vibrateIntensity = document.getElementById('vibrateIntensity');
@@ -8076,29 +8064,28 @@
         
         // 监听用户设置响应
         socket.on('admin-user-settings', (data) => {
-            document.getElementById('lockUserSettings').checked = data.settings.locked || false;
-            document.getElementById('customLockMessage').value = data.settings.lockMessage || '设置已被管理员锁定';
-            
-            // 设置用户具体设置值
-            document.getElementById('userTargetLanguage').value = data.userSettings?.targetLanguage || 'zh';
-            document.getElementById('userAutoTranslate').checked = data.userSettings?.autoTranslate || false;
-            document.getElementById('userSoundNotification').checked = data.userSettings?.soundNotification !== false;
-            document.getElementById('userMentionNotification').checked = data.userSettings?.mentionNotification !== false;
-            document.getElementById('userDeveloperMode').checked = data.userSettings?.developerMode || false;
-            document.getElementById('userMirrorVideo').checked = data.userSettings?.mirrorVideo !== false;
-            document.getElementById('userRemoteMirrorVideo').checked = data.userSettings?.remoteMirrorVideo || false;
-            document.getElementById('userAutoAdjustVolume').checked = data.userSettings?.autoAdjustVolume !== false;
-            document.getElementById('userEnableSubtitles').checked = data.userSettings?.enableSubtitles || false;
-            document.getElementById('userSpeakingThreshold').value = data.userSettings?.speakingThreshold || 40;
-            document.getElementById('userSpeakingThresholdValue').textContent = data.userSettings?.speakingThreshold || 40;
-            document.getElementById('userVolumeReduction').value = data.userSettings?.volumeReduction || 30;
-            document.getElementById('userVolumeReductionValue').textContent = (data.userSettings?.volumeReduction || 30) + '%';
-            document.getElementById('userSubtitlesFontSize').value = data.userSettings?.subtitlesFontSize || 16;
-            document.getElementById('userSubtitlesFontSizeValue').textContent = (data.userSettings?.subtitlesFontSize || 16) + 'px';
-            document.getElementById('userEnableAIChat').checked = data.userSettings?.enableAIChat || false;
-            document.getElementById('userAiModel').value = data.userSettings?.aiModel || 'glm4';
+            document.getElementById('us_locked').checked = !!(data.settings && data.settings.locked);
+            document.getElementById('us_lockMessage').value = (data.settings && data.settings.lockMessage) || '设置已被管理员锁定';
+            var us = Object.assign({}, US_DEFAULTS, data.userSettings || {});
+            US_CHECKS.forEach(function (k) {
+                var el = document.getElementById('us_' + k);
+                if (el) el.checked = !!us[k];
+            });
+            US_SELECTS.forEach(function (k) {
+                var el = document.getElementById('us_' + k);
+                if (el) el.value = us[k];
+            });
+            US_NUMBERS.forEach(function (k) {
+                var el = document.getElementById('us_' + k);
+                if (!el) return;
+                el.value = us[k];
+                var lab = document.getElementById('us_' + k + '_v');
+                if (lab) lab.textContent = String(us[k]) + (US_RANGE_UNITS[k] || '');
+            });
+            var firstTab = document.querySelector('#userSettingsForm .us-tab');
+            switchUserSettingsTab('us-lock', firstTab);
         });
-        
+
         // 用户设置管理相关函数 - 扩展获取用户设置，包含具体设置值
         function openUserSettingsForm(socketId, username) {
             selectedUserIdForSettings = socketId;
