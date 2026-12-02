@@ -5201,6 +5201,9 @@
                 mutedUsersRefreshInterval = setInterval(() => { loadMutedUsers(); }, 2000);
             } else if (tabName === 'friends') {
                 loadFriends();
+            } else if (tabName === 'calls') {
+                loadOngoingCalls();
+                loadCallStats();
             } else if (tabName === 'settingsManagement') {
                 loadUsersForSettings();
             } else if (tabName === 'systemManagement') {
@@ -7814,6 +7817,7 @@
 
         socket.on('admin-login-success', (success) => {
             if (success) {
+                if (success.token) window.adminApiToken = success.token;
                 loginContainer.classList.add('hidden');
                 adminPanel.classList.add('active');
                 loadMessages();
@@ -8136,12 +8140,42 @@
         
         // 通话管理功能
         let currentCallId = null;
-        
+
+        // 带管理员令牌的 API 请求封装
+        async function adminFetch(url, options) {
+            options = options || {};
+            options.headers = Object.assign({}, options.headers, {
+                'x-admin-token': window.adminApiToken || ''
+            });
+            const resp = await fetch(url, options);
+            if (resp.status === 401) {
+                throw new Error('管理员令牌无效或已过期，请重新登录管理面板');
+            }
+            return resp;
+        }
+
+        // 加载通话统计卡片
+        async function loadCallStats() {
+            try {
+                const resp = await adminFetch('/api/admin/calls/stats');
+                const data = await resp.json();
+                const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+                set('ongoingCallsCount', data.ongoingCount != null ? data.ongoingCount : 0);
+                set('todayCallsCount', data.todayCount != null ? data.todayCount : 0);
+                set('callOnlineUsersCount', data.onlineUsers != null ? data.onlineUsers : 0);
+                const d = data.todayDurationSec || 0;
+                const h = Math.floor(d / 3600), m = Math.floor((d % 3600) / 60);
+                set('todayCallDuration', h > 0 ? (h + 'h' + m + 'm') : (m + 'm'));
+            } catch (e) { console.warn('加载通话统计失败:', e); }
+        }
+
         // 加载正在进行的通话列表
         async function loadOngoingCalls() {
             try {
-                const response = await fetch('/api/admin/calls');
+                const response = await adminFetch('/api/admin/calls');
                 const data = await response.json();
+                loadCallStats();
+                if (!response.ok) throw new Error(data.error || '请求失败');
                 
                 const callsList = document.getElementById('ongoingCallsList');
                 
@@ -8156,11 +8190,12 @@
                 
                 callsList.innerHTML = data.calls.map(call => {
                     const startTime = new Date(call.startTime).toLocaleString('zh-CN');
+                    const callMethod = call.callMethod || 'webrtc';
                     return `
-                        <div class="user-item">
+                        <div class="user-item" data-call-type="${escapeHtml(call.callType || '')}" data-call-method="${callMethod === 'socket.io' ? 'socket' : 'webrtc'}">
                             <div class="user-info">
                                 <div class="user-name">${escapeHtml(call.initiatorUsername)} → ${escapeHtml(call.recipientUsername)}</div>
-                                <small style="color: #666;">${call.callType}通话 | 开始于: ${startTime} | 通话ID: ${call.callId}</small>
+                                <small style="color: #666;">${escapeHtml(call.callType || 'audio')}通话 | ${callMethod === 'socket.io' ? 'Socket.io' : 'WebRTC'} | 开始于: ${startTime} | 通话ID: ${call.callId}</small>
                             </div>
                             <div class="user-actions">
                                 <button class="btn btn-info" onclick="viewCallDetails('${call.callId}')">查看详情</button>
@@ -8178,14 +8213,23 @@
         // 查看通话详情
         async function viewCallDetails(callId) {
             try {
-                const response = await fetch(`/api/admin/calls/${callId}`);
+                const response = await adminFetch(`/api/admin/calls/${callId}`);
                 const data = await response.json();
+                if (!response.ok || !data.call) throw new Error(data.error || '通话不存在');
                 
                 currentCallId = callId;
                 const call = data.call;
                 const startTime = new Date(call.startTime).toLocaleString('zh-CN');
                 
-                // 更新通话监控信息
+                // 用 API 返回的 call 兜底 monitoredCalls
+                monitoredCalls.set(callId, Object.assign({
+                    initiator: '', recipient: '', initiatorUsername: '', recipientUsername: ''
+                }, monitoredCalls.get(callId) || {}, {
+                    initiatorUsername: call.initiatorUsername,
+                    recipientUsername: call.recipientUsername,
+                    callType: call.callType,
+                    startTime: call.startTime
+                }));
                 updateCallMonitoring(callId, call);
                 
                 // 显示通话方式
@@ -8460,11 +8504,9 @@
             
             if (confirm('确定要结束这个通话吗？')) {
                 try {
-                    const response = await fetch(`/api/admin/calls/${id}/end`, {
+                    const response = await adminFetch(`/api/admin/calls/${id}/end`, {
                         method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json'
-                        }
+                        headers: { 'Content-Type': 'application/json' }
                     });
                     const data = await response.json();
                     
@@ -8490,7 +8532,7 @@
             }
             
             try {
-                const response = await fetch(`/api/admin/calls/${currentCallId}/control`, {
+                const response = await adminFetch(`/api/admin/calls/${currentCallId}/control`, {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json'
@@ -8541,11 +8583,9 @@
             }
             
             try {
-                const response = await fetch('/api/admin/calls/end-all', {
+                const response = await adminFetch('/api/admin/calls/end-all', {
                     method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json'
-                    }
+                    headers: { 'Content-Type': 'application/json' }
                 });
                 
                 const data = await response.json();
@@ -8565,7 +8605,7 @@
         async function loadCallHistory() {
             try {
                 const dateFilter = document.getElementById('callHistoryDateFilter').value;
-                const response = await fetch(`/api/admin/calls/history?range=${dateFilter}`);
+                const response = await adminFetch(`/api/admin/calls/history?range=${dateFilter}`);
                 const data = await response.json();
                 
                 const container = document.getElementById('callHistoryList');

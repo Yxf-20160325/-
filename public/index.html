@@ -15344,155 +15344,33 @@ api.log('消息工具条已加载：每条消息旁边都有 点赞/复制/私�
         
         // 更新设置模态框状态
         function updateSettingsModalStatus() {
-            // 获取所有设置相关的表单元素
-            const generalFormElements = [
-                // 翻译设置
-                document.getElementById('targetLanguageSelect'),
-                document.getElementById('autoTranslateCheckbox'),
-                
-                // 通知设置
-                document.getElementById('soundNotificationCheckbox'),
-                document.getElementById('mentionNotificationCheckbox'),
-                document.getElementById('developerModeCheckbox'),
-                
-                // 视频设置
-                document.getElementById('mirrorVideoCheckbox'),
-                document.getElementById('remoteMirrorVideoCheckbox'),
-                
-                // 通话设置
-                document.getElementById('autoAdjustVolumeCheckbox'),
-                document.getElementById('enableSubtitlesCheckbox'),
-                document.getElementById('speakingThreshold'),
-                document.getElementById('volumeReduction'),
-                document.getElementById('subtitlesFontSize'),
-                
-                // AI聊天设置
-                document.getElementById('enableAIChatCheckbox'),
-                document.getElementById('glm4ApiKey'),
-                document.getElementById('deepseekModelName'),
-                document.getElementById('deepseekApiKey'),
-                document.getElementById('siliconflowModelName'),
-                document.getElementById('siliconflowApiKey'),
-                document.getElementById('siliconflowApiUrl'),
-                document.getElementById('customApiUrl'),
-                document.getElementById('customApiKey'),
-                document.getElementById('customModelName'),
-                document.getElementById('aiPrompt')
-            ];
-            
-            // 获取所有AI模型选择单选按钮
-            const aiModelRadios = document.querySelectorAll('input[name="aiModel"]');
-            const aiConsentRadios = document.querySelectorAll('input[name="aiConsent"]');
-            
-            // 获取视频参数调整相关的表单元素（通话中可调整）
-            const videoParamElements = [
-                document.getElementById('myVideoBrightness'),
-                document.getElementById('myVideoContrast'),
-                document.getElementById('myVideoSaturation'),
-                document.getElementById('myVideoExposure')
-            ];
-            
-            // 获取保存按钮和锁定提示元素
-            const saveButton = document.querySelector('#settingsModal .btn-confirm');
+            const modal = document.getElementById('settingsModal');
+            if (!modal) return;
+            const saveButton = modal.querySelector('.btn-confirm');
             const lockNotice = document.getElementById('settingsLockNotice');
             const lockNoticeText = document.getElementById('lockNoticeText');
-            
+
             if (settingsLocked) {
-                // 锁定状态：禁用通用设置表单元素，显示锁定提示
-                generalFormElements.forEach(element => {
-                    if (element) {
-                        element.disabled = true;
-                        element.style.opacity = '0.5';
-                        element.style.cursor = 'not-allowed';
-                    }
+                // 锁定：禁用设置面板内所有表单控件（覆盖全部设置项，不再依赖白名单）
+                modal.querySelectorAll('input, select, textarea, button').forEach(function (el) {
+                    // 保留锁定提示的关闭按钮可点击
+                    if (el.closest('#settingsLockNotice')) return;
+                    el.disabled = true;
+                    el.style.opacity = '0.5';
+                    el.style.cursor = 'not-allowed';
                 });
-                
-                // 禁用AI模型选择单选按钮
-                aiModelRadios.forEach(radio => {
-                    if (radio) {
-                        radio.disabled = true;
-                        radio.style.opacity = '0.5';
-                        radio.style.cursor = 'not-allowed';
-                    }
-                });
-                
-                // 禁用AI同意设置单选按钮
-                aiConsentRadios.forEach(radio => {
-                    if (radio) {
-                        radio.disabled = true;
-                        radio.style.opacity = '0.5';
-                        radio.style.cursor = 'not-allowed';
-                    }
-                });
-                
-                // 视频参数调整元素始终可用（通话中可调整）
-                videoParamElements.forEach(element => {
-                    if (element) {
-                        element.disabled = false;
-                        element.style.opacity = '1';
-                        element.style.cursor = 'pointer';
-                    }
-                });
-                
-                // 禁用保存按钮
-                if (saveButton) {
-                    saveButton.disabled = true;
-                    saveButton.style.opacity = '0.5';
-                    saveButton.style.cursor = 'not-allowed';
-                }
-                
-                // 显示锁定提示
                 if (lockNotice) {
                     lockNotice.style.display = 'block';
-                    lockNoticeText.textContent = settingsLockMessage;
+                    if (lockNoticeText) lockNoticeText.textContent = settingsLockMessage;
                 }
             } else {
-                // 未锁定状态：启用所有表单元素，隐藏锁定提示
-                generalFormElements.forEach(element => {
-                    if (element) {
-                        element.disabled = false;
-                        element.style.opacity = '1';
-                        element.style.cursor = 'pointer';
-                    }
+                // 解锁：恢复所有控件
+                modal.querySelectorAll('input, select, textarea, button').forEach(function (el) {
+                    el.disabled = false;
+                    el.style.opacity = '1';
+                    el.style.cursor = 'pointer';
                 });
-                
-                // 启用AI模型选择单选按钮
-                aiModelRadios.forEach(radio => {
-                    if (radio) {
-                        radio.disabled = false;
-                        radio.style.opacity = '1';
-                        radio.style.cursor = 'pointer';
-                    }
-                });
-                
-                // 启用AI同意设置单选按钮
-                aiConsentRadios.forEach(radio => {
-                    if (radio) {
-                        radio.disabled = false;
-                        radio.style.opacity = '1';
-                        radio.style.cursor = 'pointer';
-                    }
-                });
-                
-                videoParamElements.forEach(element => {
-                    if (element) {
-                        element.disabled = false;
-                        element.style.opacity = '1';
-                        element.style.cursor = 'pointer';
-                    }
-                });
-                
-                // 启用保存按钮
-                if (saveButton) {
-                    saveButton.disabled = false;
-                    saveButton.style.opacity = '1';
-                    saveButton.style.cursor = 'pointer';
-                }
-                
-                // 隐藏锁定提示
-                if (lockNotice) {
-                    lockNotice.style.display = 'none';
-                }
+                if (lockNotice) lockNotice.style.display = 'none';
             }
         }
         

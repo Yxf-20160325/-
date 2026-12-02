@@ -3114,6 +3114,53 @@ app.get('/api/admin/calls', adminApiAuthMiddleware, (req, res) => {
     }
 });
 
+// 管理员获取通话统计API
+const callHistory = []; // 通话历史记录（已结束通话）
+let callStats = { totalToday: 0, durationTodaySec: 0 };
+app.get('/api/admin/calls/stats', adminApiAuthMiddleware, (req, res) => {
+    try {
+        res.json({
+            ongoingCount: ongoingCalls.size,
+            todayCount: callStats.totalToday,
+            todayDurationSec: callStats.durationTodaySec,
+            onlineUsers: users.size
+        });
+    } catch (error) {
+        res.status(500).json({ error: '获取通话统计失败' });
+    }
+});
+
+// 管理员结束所有通话API
+app.post('/api/admin/calls/end-all', adminApiAuthMiddleware, (req, res) => {
+    try {
+        let endedCount = 0;
+        for (const [callId, call] of ongoingCalls.entries()) {
+            if (call.initiator) io.to(call.initiator).emit('call-ended', { from: 'admin', callId });
+            if (call.recipient) io.to(call.recipient).emit('call-ended', { from: 'admin', callId });
+            callStats.totalToday++;
+            callStats.durationTodaySec += Math.max(0, Math.floor((Date.now() - (call.startTime || Date.now())) / 1000));
+            callHistory.push({ ...call, endedAt: Date.now() });
+            ongoingCalls.delete(callId);
+            endedCount++;
+        }
+        if (callHistory.length > 500) callHistory.splice(0, callHistory.length - 500);
+        res.json({ success: true, endedCount });
+    } catch (error) {
+        console.error('结束所有通话失败:', error);
+        res.status(500).json({ error: '结束所有通话失败' });
+    }
+});
+
+// 管理员获取通话历史API（基于已结束通话记录）
+app.get('/api/admin/calls/history', adminApiAuthMiddleware, (req, res) => {
+    try {
+        const history = Array.from(callHistory.values()).slice(-100).reverse();
+        res.json({ history });
+    } catch (error) {
+        res.status(500).json({ error: '获取通话历史失败' });
+    }
+});
+
 // 管理员结束通话API
 app.post('/api/admin/calls/:callId/end', adminApiAuthMiddleware, (req, res) => {
     try {
@@ -3124,6 +3171,11 @@ app.post('/api/admin/calls/:callId/end', adminApiAuthMiddleware, (req, res) => {
             io.to(call.initiator).emit('call-ended', { from: 'admin', callId });
             io.to(call.recipient).emit('call-ended', { from: 'admin', callId });
             
+            // 记录历史与统计
+            callStats.totalToday++;
+            callStats.durationTodaySec += Math.max(0, Math.floor((Date.now() - (call.startTime || Date.now())) / 1000));
+            callHistory.push({ ...call, endedAt: Date.now() });
+            if (callHistory.length > 500) callHistory.shift();
             // 从通话列表中移除
             ongoingCalls.delete(callId);
             
@@ -6093,6 +6145,11 @@ io.on('connection', (socket) => {
     socket.on('update-settings', (data) => {
         const user = users.get(socket.id);
         if (!user) return;
+        // 设置被管理员锁定时，拒绝用户修改
+        if (user.settings && user.settings.locked) {
+            socket.emit('settings-update-denied', { message: user.settings.lockMessage || '设置已被管理员锁定' });
+            return;
+        }
         
         // 更新用户设置
         if (data.theme) user.userSettings.theme = data.theme;
