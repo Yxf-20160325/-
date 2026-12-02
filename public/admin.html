@@ -5787,8 +5787,24 @@
         }
 
         socket.on('admin-p2p-message', (data) => {
-            if (!p2pTargetSocketId || data.fromSocketId !== p2pTargetSocketId) return;
-            adminP2PAppendMsg(data.fromUsername || '对方', data.message, 'theirs');
+            if (!data) return;
+            // 用户回复：自动关联到该用户的会话，即使聊天窗口关闭也能收到
+            const fromId = data.fromSocketId;
+            if (fromId && data.isAdmin === false) {
+                // 若当前窗口不是该用户，自动切换会话目标
+                if (p2pTargetSocketId !== fromId) {
+                    p2pTargetSocketId = fromId;
+                    document.getElementById('p2pChatTitle').textContent = '💬 P2P 聊天 · ' + (data.fromUsername || '用户');
+                    document.getElementById('p2pChatModal').classList.add('active');
+                }
+                adminP2PAppendMsg(data.fromUsername || '对方', data.message, 'theirs');
+                // 闪烁标题提示
+                const origTitle = document.title;
+                document.title = '💬 新消息 · ' + (data.fromUsername || '用户');
+                setTimeout(() => { document.title = origTitle; }, 3000);
+            } else if (p2pTargetSocketId && fromId === p2pTargetSocketId) {
+                adminP2PAppendMsg(data.fromUsername || '对方', data.message, 'theirs');
+            }
         });
 
         async function adminP2PStartCall(type) {

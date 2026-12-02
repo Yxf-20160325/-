@@ -3944,11 +3944,14 @@
         </div>
     </div>
 
+    <!-- 管理员私聊快捷入口 -->
+    <div id="adminP2PFab" class="admin-p2p-fab" onclick="openAdminP2PPanel()" title="联系管理员">💬</div>
+
     <!-- 管理员 P2P 私聊窗口 -->
     <div id="adminP2PPanel" class="admin-p2p-panel">
         <div class="admin-p2p-head">
             <span>💬 管理员私聊</span>
-            <span class="admin-p2p-close" onclick="document.getElementById('adminP2PPanel').classList.remove('active')">✕</span>
+            <span class="admin-p2p-close" onclick="closeAdminP2PPanel()">✕</span>
         </div>
         <div class="admin-p2p-msg-list" id="adminP2PMsgList"></div>
         <div class="admin-p2p-input-row">
@@ -3957,6 +3960,8 @@
         </div>
     </div>
     <style>
+        .admin-p2p-fab { position: fixed; right: 20px; bottom: 80px; width: 52px; height: 52px; border-radius: 50%; background: linear-gradient(135deg, #667eea, #764ba2); color: #fff; font-size: 24px; display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 4px 16px rgba(0,0,0,.3); z-index: 10000; user-select: none; }
+        .admin-p2p-fab:hover { transform: scale(1.08); }
         .admin-p2p-panel { display: none; position: fixed; right: 20px; bottom: 20px; width: 320px; max-width: calc(100vw - 40px); background: #fff; border-radius: 14px; box-shadow: 0 8px 30px rgba(0,0,0,.3); z-index: 10001; overflow: hidden; font-family: inherit; }
         .admin-p2p-panel.active { display: flex; flex-direction: column; }
         .admin-p2p-head { background: linear-gradient(135deg, #667eea, #764ba2); color: #fff; padding: 12px 16px; display: flex; justify-content: space-between; align-items: center; font-weight: 600; font-size: 15px; }
@@ -3971,6 +3976,24 @@
         .admin-p2p-input-row button { padding: 9px 14px; border: none; border-radius: 8px; background: #667eea; color: #fff; cursor: pointer; font-size: 14px; }
     </style>
     <script>
+        function openAdminP2PPanel() {
+            const panel = document.getElementById('adminP2PPanel');
+            panel.classList.add('active');
+            const fab = document.getElementById('adminP2PFab');
+            if (fab) fab.style.display = 'none';
+            const list = document.getElementById('adminP2PMsgList');
+            if (list && list.children.length === 0) {
+                const div = document.createElement('div');
+                div.className = 'admin-p2p-msg theirs';
+                div.textContent = '输入消息即可发送给管理员';
+                list.appendChild(div);
+            }
+        }
+        function closeAdminP2PPanel() {
+            document.getElementById('adminP2PPanel').classList.remove('active');
+            const fab = document.getElementById('adminP2PFab');
+            if (fab) fab.style.display = 'flex';
+        }
         function adminP2PAppend(msg, who) {
             const list = document.getElementById('adminP2PMsgList');
             const div = document.createElement('div');
@@ -3979,14 +4002,20 @@
             list.appendChild(div);
             list.scrollTop = list.scrollHeight;
             document.getElementById('adminP2PPanel').classList.add('active');
+            const fab = document.getElementById('adminP2PFab');
+            if (fab) fab.style.display = 'none';
         }
         function adminP2PReply() {
             const input = document.getElementById('adminP2PInput');
             const msg = input.value.trim();
             if (!msg) return;
-            if (typeof socket !== 'undefined' && socket) socket.emit('admin-p2p-reply', { message: msg });
-            adminP2PAppend(msg, 'mine');
-            input.value = '';
+            if (typeof socket !== 'undefined' && socket && socket.connected) {
+                socket.emit('admin-p2p-reply', { message: msg });
+                adminP2PAppend(msg, 'mine');
+                input.value = '';
+            } else {
+                adminP2PAppend('发送失败：未连接到服务器，请稍后重试', 'theirs');
+            }
         }
     </script>
     
