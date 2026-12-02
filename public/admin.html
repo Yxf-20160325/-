@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -209,6 +208,25 @@
             background: #28a745;
             color: white;
         }
+
+        .btn-p2p {
+            background: #6f42c1;
+            color: white;
+        }
+        .btn-p2p:hover { background: #5a32a3; }
+        .p2p-chat-box { display: flex; flex-direction: column; height: 320px; }
+        .p2p-msg-list { flex: 1; overflow-y: auto; background: #f8f9fa; border: 1px solid #dee2e6; border-radius: 8px; padding: 10px; margin-bottom: 10px; }
+        .p2p-msg { margin: 6px 0; padding: 8px 12px; border-radius: 8px; max-width: 85%; word-break: break-word; font-size: 14px; }
+        .p2p-msg.mine { background: #667eea; color: #fff; margin-left: auto; }
+        .p2p-msg.theirs { background: #e9ecef; color: #333; }
+        .p2p-msg .p2p-name { font-size: 11px; opacity: .75; display: block; margin-bottom: 2px; }
+        .p2p-input-row { display: flex; gap: 8px; }
+        .p2p-input-row input { flex: 1; margin-bottom: 0; }
+        .p2p-call-btns { display: flex; gap: 8px; margin-bottom: 10px; }
+        .p2p-videos { display: none; gap: 8px; margin-bottom: 10px; }
+        .p2p-videos.active { display: flex; }
+        .p2p-videos video { width: 50%; height: 160px; background: #000; border-radius: 8px; object-fit: cover; }
+        .p2p-videos video.local { transform: scaleX(-1); }
 
         .btn-location {
             background: #17a2b8;
@@ -425,23 +443,6 @@
             border: 1px solid #e9ecef;
             border-radius: 5px;
             background: #f8f9fa;
-            transition: all .2s;
-        }
-        /* 选中态：一眼看出是否启用 */
-        .permission-item.selected {
-            background: #e7f7ec;
-            border-color: #28a745;
-            box-shadow: inset 3px 0 0 #28a745;
-        }
-        .permission-item.selected > label {
-            font-weight: 600;
-            color: #1b7a36;
-        }
-        .permission-item.selected::after {
-            content: '✓ 已启用';
-            color: #28a745;
-            font-size: 12px;
-            font-weight: 600;
         }
 
         .permission-item > label {
@@ -1754,20 +1755,6 @@
                         </div>
                         <div class="input-group">
                             <button type="submit" class="btn btn-primary">创建房间</button>
-                        </div>
-                    </form>
-                </div>
-
-                <div class="section">
-                    <h2>加入房间</h2>
-                    <form onsubmit="event.preventDefault(); joinRoom();">
-                        <div class="input-group">
-                            <input type="text" id="joinRoomName" placeholder="房间名" required>
-                            <input type="password" id="joinRoomPassword" placeholder="房间密码（可选）">
-                        </div>
-                        <div class="input-group">
-                            <button type="submit" class="btn btn-primary">加入房间</button>
-                            <button type="button" class="btn btn-info" onclick="batchJoinRoomsPrompt()">批量加入房间</button>
                         </div>
                     </form>
                 </div>
@@ -4049,6 +4036,31 @@
         </div>
     </div>
 
+    <div class="modal" id="p2pChatModal">
+        <div class="modal-content" style="max-width: 560px;">
+            <h3 id="p2pChatTitle">💬 P2P 聊天</h3>
+            <div class="p2p-call-btns">
+                <button type="button" class="btn btn-success" onclick="adminP2PStartCall('audio')">📞 语音通话</button>
+                <button type="button" class="btn btn-primary" onclick="adminP2PStartCall('video')">📹 视频通话</button>
+                <button type="button" class="btn btn-kick" onclick="adminP2PEndCall()">📴 挂断</button>
+            </div>
+            <div class="p2p-videos" id="p2pVideos">
+                <video id="p2pLocalVideo" autoplay playsinline muted class="local"></video>
+                <video id="p2pRemoteVideo" autoplay playsinline></video>
+            </div>
+            <div class="p2p-chat-box">
+                <div class="p2p-msg-list" id="p2pMsgList"></div>
+                <div class="p2p-input-row">
+                    <input type="text" id="p2pMessageInput" placeholder="输入消息，回车发送" onkeydown="if(event.key==='Enter'){event.preventDefault();adminP2PSendMessage();}">
+                    <button type="button" class="btn btn-primary" onclick="adminP2PSendMessage()">发送</button>
+                </div>
+            </div>
+            <div class="modal-buttons" style="margin-top:14px;">
+                <button type="button" class="btn btn-cancel" onclick="closeP2PChat()">关闭</button>
+            </div>
+        </div>
+    </div>
+
     <div class="modal" id="changeTitleModal">
             <div class="modal-content">
                 <h3>更改页面标题</h3>
@@ -4134,40 +4146,6 @@
             </div>
         </div>
     
-    <!-- 给用户显示弹窗：标题 / 内容(HTML) / 按钮全部由管理员现场定制 -->
-    <div class="modal" id="sendPopupModal" style="z-index:10005;">
-        <div class="modal-content" style="max-width:680px;">
-            <h3>💬 给用户显示弹窗</h3>
-            <div style="font-size:13px;color:#666;margin-bottom:10px;">目标用户：<b id="sendPopupTarget"></b></div>
-            <label style="font-size:13px;color:#333;font-weight:600;">标题</label>
-            <input id="sendPopupTitle" type="text" value="通知" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:6px;margin:4px 0 12px;box-sizing:border-box;">
-            <label style="font-size:13px;color:#333;font-weight:600;">内容（可直接写 HTML）</label>
-            <textarea id="sendPopupContent" spellcheck="false" placeholder="&lt;div style=&quot;color:#e74c3c&quot;&gt;这是一条通知&lt;/div&gt;" style="width:100%;height:150px;font-family:Consolas,monospace;font-size:13px;padding:8px;border:1px solid #ddd;border-radius:6px;margin:4px 0 4px;box-sizing:border-box;"></textarea>
-            <div style="font-size:12px;color:#999;margin-bottom:12px;">支持标签、样式、图片、表格等；内容里的 &lt;script&gt; 不会执行，需要交互请用按钮行为。</div>
-            <label style="font-size:13px;color:#333;font-weight:600;">按钮（可留空）</label>
-            <div style="font-size:12px;color:#999;margin:2px 0 6px;">每行：文字 · 颜色 · 类型（关闭弹窗 / 打开链接 / 执行代码） · 参数</div>
-            <div id="sendPopupButtonRows" style="display:flex;flex-direction:column;gap:6px;margin:6px 0;"></div>
-            <button type="button" class="btn btn-secondary" style="font-size:12px;margin-bottom:12px;" onclick="addPopupButtonRow()">+ 添加按钮</button>
-            <div class="modal-buttons">
-                <button type="button" class="btn btn-primary" onclick="sendPopupToUser()">发送</button>
-                <button type="button" class="btn btn-cancel" onclick="closeSendPopupModal()">取消</button>
-            </div>
-        </div>
-    </div>
-
-    <!-- 快捷操作选择弹窗 -->
-    <div class="modal" id="quickActionModal" style="z-index:10060;">
-        <div class="modal-content" style="max-width:600px;">
-            <h3>⚡ 选择快捷操作</h3>
-            <p style="font-size:12px;color:#666;margin:6px 0 10px;">勾选用户点击按钮后要执行的操作（可多选）。这些是客户端内置功能，只在白名单内调用。</p>
-            <div id="quickActionList" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;max-height:360px;overflow:auto;"></div>
-            <div class="modal-buttons" style="margin-top:14px;">
-                <button type="button" class="btn btn-primary" onclick="confirmQuickActions()">确定</button>
-                <button type="button" class="btn btn-cancel" onclick="closeQuickActionModal()">取消</button>
-            </div>
-        </div>
-    </div>
-
     <div class="modal" id="setRoleModal">
         <div class="modal-content">
             <h3>设置用户角色</h3>
@@ -4222,39 +4200,6 @@
     <script src="/socket.io/socket.io.js"></script>
     <script>
         const socket = io();
-
-        // ── 自动为所有 /api/ 写请求附带 CSRF 令牌 ──
-        // 服务端 CSRF 中间件按 IP 校验令牌；面板先取一次，之后每个写请求都带上。
-        let adminCsrfToken = '';
-        async function ensureAdminCsrfToken() {
-            if (adminCsrfToken) return adminCsrfToken;
-            try {
-                const r = await fetch('/api/csrf-token');
-                const d = await r.json();
-                adminCsrfToken = d.csrfToken || '';
-            } catch (e) {
-                console.warn('获取CSRF令牌失败:', e);
-            }
-            return adminCsrfToken;
-        }
-        (function wrapFetchForCsrf() {
-            const rawFetch = window.fetch.bind(window);
-            window.fetch = async function (input, init) {
-                const url = typeof input === 'string' ? input : (input && input.url) || '';
-                const method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
-                if (url.indexOf('/api/') >= 0 && ['POST','PUT','DELETE','PATCH'].indexOf(method) >= 0) {
-                    const token = await ensureAdminCsrfToken();
-                    if (token) {
-                        init = init || {};
-                        const h = new Headers(init.headers || (input && input.headers) || {});
-                        h.set('X-CSRF-Token', token);
-                        init.headers = h;
-                    }
-                }
-                return rawFetch(input, init);
-            };
-        })();
-
         let users = [];
         let originalUsers = []; // 存储原始用户列表，用于搜索过滤
         let selectedSocketId = null;
@@ -4479,33 +4424,12 @@
             alert(data.message);
         });
         
-        // 根据当前消息列表填充「消息管理」顶部的统计卡片
-        function updateMessageStats(messages) {
-            const list = Array.isArray(messages) ? messages : [];
-            const today = new Date().toDateString();
-            const isToday = (m) => {
-                const t = m.timestamp || m.time;
-                if (!t) return false;
-                const d = new Date(typeof t === 'number' ? t : String(t));
-                return !isNaN(d.getTime()) && d.toDateString() === today;
-            };
-            const todayMsgs = list.filter(isToday);
-            const activeUsers = new Set(todayMsgs.map(m => m.username).filter(Boolean));
-            const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-            set('todayMessagesCount', todayMsgs.length);
-            set('activeMessagersCount', activeUsers.size);
-            set('todayImagesCount', list.filter(m => m.type === 'image').length);
-            set('todayFilesCount', list.filter(m => m.type === 'file').length);
-            set('textMessagesCount', list.filter(m => m.type === 'text' || !m.type).length);
-        }
-
         socket.on('admin-room-messages', (data) => {
             const roomMessages = {
                 active: data.messages.filter(m => !m.recalled),
                 deleted: data.messages.filter(m => m.recalled)
             };
             displayMessages(roomMessages, true);
-            updateMessageStats(data.messages);
         });
         
         socket.on('admin-password-success', (data) => {
@@ -5567,6 +5491,13 @@
         function confirmRename() {
             const newName = newUsername.value.trim();
             if (newName && selectedSocketId) {
+                // 监听重命名错误
+                const onRenameError = (data) => {
+                    alert('重命名失败: ' + data.message);
+                    socket.off('admin-error', onRenameError);
+                };
+                socket.on('admin-error', onRenameError);
+                
                 if (currentRoomName) {
                     // 如果在房间用户列表中重命名，使用房间内重命名功能
                     socket.emit('admin-room-rename-user', {
@@ -5574,9 +5505,6 @@
                         socketId: selectedSocketId,
                         newName: newName
                     });
-                    
-                    // 重新获取房间用户列表
-                    socket.emit('admin-get-room-users', currentRoomName);
                 } else {
                     // 否则使用全局重命名功能
                     socket.emit('admin-rename-user', {
@@ -5711,17 +5639,25 @@
                             <small style="color: #666;">房间: ${escapeHtml(user.roomName || 'main')}</small>
                             <small style="color: #666; margin-left: 10px;">角色: ${user.role || 'user'}</small>
                             <small style="color: #666; margin-left: 10px;">AI: ${user.permissions?.allowAIChat ? '已启用' : '未启用'}</small>
+                            ${(() => {
+                                const labels = { web: ['网页端', '#0d6efd'], mobile: ['移动端', '#198754'], miniprogram: ['小程序端', '#6f42c1'] };
+                                const info = labels[user.clientType] || ['未知端', '#6c757d'];
+                                return `<small style="margin-left: 10px; padding: 1px 7px; border-radius: 10px; font-size: 11px; color: #fff; background: ${info[1]};">${info[0]}</small>`;
+                            })()}
                         </div>
                     </div>
                     <div class="user-actions">
                         <button class="btn btn-rename" onclick="openRenameModal('${user.socketId}')">重命名</button>
                         <button class="btn btn-kick" onclick="kickUser('${user.socketId}')">踢出</button>
                         <button class="btn btn-permissions" onclick="openPermissionsModal('${user.socketId}')">权限</button>
+                        <button class="btn btn-role" onclick="openSetRoleModal('${user.socketId}', '${escapeHtml(user.username)}', '${user.role || 'user'}')">角色</button>
                         <button class="btn btn-primary" onclick="openSetMaxFriendsModal('${user.socketId}', '${escapeHtml(user.username)}')">好友上限</button>
                         <button class="btn btn-info" onclick="openPopupModal('${user.socketId}', '${escapeHtml(user.username)}')">弹窗</button>
+                        <button class="btn btn-p2p" onclick="openP2PChat('${user.socketId}', '${escapeHtml(user.username)}')">💬 P2P聊天</button>
                         <button class="btn btn-success" onclick="openChangeTitleModal('${user.socketId}', '${escapeHtml(user.username)}')">更改标题</button>
                         <button class="btn btn-secondary" onclick="openAiSettingsModal('${user.socketId}', '${escapeHtml(user.username)}')">AI设置</button>
-                        <button class="btn btn-warning" onclick="openSendPopupModal('${user.socketId}', '${escapeHtml(user.username)}')" title="给该用户弹出一个由你定制的弹窗">💬 显示弹窗</button>
+                        <button class="btn btn-info" onclick="openVibrateModal('${user.socketId}', '${escapeHtml(user.username)}')">震动</button>
+                        <button class="btn btn-location" onclick="requestUserLocationDirect('${user.socketId}', '${escapeHtml(user.username)}', '${escapeHtml(user.roomName || 'main')}')" title="请求实时位置">📍要位置</button>
                     </div>
                 </div>
             `).join('');
@@ -5821,6 +5757,171 @@
             }
         }
         
+        // ===== Admin P2P 聊天 / 通话 =====
+        let p2pTargetSocketId = null;
+        let p2pCallId = null;
+        let p2pCallType = null;
+        let p2pPeerConn = null;
+        let p2pLocalStream = null;
+        let p2pIceServers = { iceServers: [
+            { urls: 'stun:stun.l.google.com:19302' },
+            { urls: 'stun:stun1.l.google.com:19302' },
+            { urls: 'turn:openrelay.metered.ca:80?transport=udp', username: 'openrelay', credential: 'openrelay' },
+            { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelay', credential: 'openrelay' }
+        ]};
+
+        function openP2PChat(socketId, username) {
+            p2pTargetSocketId = socketId;
+            document.getElementById('p2pChatTitle').textContent = '💬 P2P 聊天 · ' + username;
+            document.getElementById('p2pMsgList').innerHTML = '';
+            document.getElementById('p2pMessageInput').value = '';
+            usersModal.classList.remove('active');
+            document.getElementById('p2pChatModal').classList.add('active');
+            adminP2PAppendMsg('系统', '已连接到 ' + username + '，可以开始文字聊天或发起通话。', 'sys');
+        }
+
+        function closeP2PChat() {
+            adminP2PEndCall();
+            document.getElementById('p2pChatModal').classList.remove('active');
+            p2pTargetSocketId = null;
+        }
+
+        function adminP2PAppendMsg(name, text, who) {
+            const list = document.getElementById('p2pMsgList');
+            const div = document.createElement('div');
+            div.className = 'p2p-msg ' + (who === 'mine' ? 'mine' : (who === 'sys' ? 'theirs' : 'theirs'));
+            const n = document.createElement('span');
+            n.className = 'p2p-name';
+            n.textContent = name;
+            div.appendChild(n);
+            div.appendChild(document.createTextNode(text));
+            list.appendChild(div);
+            list.scrollTop = list.scrollHeight;
+        }
+
+        function adminP2PSendMessage() {
+            const input = document.getElementById('p2pMessageInput');
+            const msg = input.value.trim();
+            if (!msg || !p2pTargetSocketId) return;
+            socket.emit('admin-p2p-message', { targetSocketId: p2pTargetSocketId, message: msg });
+            adminP2PAppendMsg('我', msg, 'mine');
+            input.value = '';
+        }
+
+        socket.on('admin-p2p-message', (data) => {
+            if (!p2pTargetSocketId || data.fromSocketId !== p2pTargetSocketId) return;
+            adminP2PAppendMsg(data.fromUsername || '对方', data.message, 'theirs');
+        });
+
+        async function adminP2PStartCall(type) {
+            if (!p2pTargetSocketId) return;
+            p2pCallType = type;
+            p2pCallId = Date.now().toString() + Math.random().toString(36).substring(2, 11);
+            try {
+                p2pLocalStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: type === 'video' });
+            } catch (e) {
+                adminP2PAppendMsg('系统', '获取麦克风/摄像头失败：' + e.message, 'sys');
+                return;
+            }
+            document.getElementById('p2pLocalVideo').srcObject = p2pLocalStream;
+            document.getElementById('p2pVideos').classList.add('active');
+            adminP2PCreatePeer();
+            socket.emit('call-request', {
+                targetSocketId: p2pTargetSocketId,
+                callId: p2pCallId,
+                callType: type,
+                callMethod: 'webrtc',
+                fromUsername: '管理员'
+            });
+            adminP2PAppendMsg('系统', '已发起' + (type === 'video' ? '视频' : '语音') + '通话，等待对方接听…', 'sys');
+        }
+
+        function adminP2PCreatePeer() {
+            if (p2pPeerConn) { try { p2pPeerConn.close(); } catch (e) {} }
+            p2pPeerConn = new RTCPeerConnection(p2pIceServers);
+            if (p2pLocalStream) {
+                p2pLocalStream.getTracks().forEach(t => p2pPeerConn.addTrack(t, p2pLocalStream));
+            }
+            p2pPeerConn.onicecandidate = (e) => {
+                if (e.candidate) socket.emit('call-media', {
+                    targetSocketId: p2pTargetSocketId, callId: p2pCallId,
+                    type: 'ice-candidate', data: e.candidate
+                });
+            };
+            p2pPeerConn.ontrack = (e) => {
+                document.getElementById('p2pRemoteVideo').srcObject = e.streams[0];
+            };
+            p2pPeerConn.oniceconnectionstatechange = () => {
+                if (p2pPeerConn && ['failed','closed'].includes(p2pPeerConn.iceConnectionState)) {
+                    adminP2PAppendMsg('系统', '通话连接已断开', 'sys');
+                }
+            };
+        }
+
+        async function adminP2PHandleOffer(data) {
+            if (!p2pPeerConn) adminP2PCreatePeer();
+            try {
+                await p2pPeerConn.setRemoteDescription(new RTCSessionDescription(data.data));
+                const answer = await p2pPeerConn.createAnswer();
+                await p2pPeerConn.setLocalDescription(answer);
+                socket.emit('call-media', {
+                    targetSocketId: data.from, callId: data.callId,
+                    type: 'answer', data: p2pPeerConn.localDescription
+                });
+            } catch (e) { console.error('[P2P] handle offer error', e); }
+        }
+
+        socket.on('call-accepted', async (data) => {
+            if (!p2pCallId || data.callId !== p2pCallId) return;
+            adminP2PAppendMsg('系统', '对方已接听，正在建立连接…', 'sys');
+            if (!p2pPeerConn) adminP2PCreatePeer();
+            try {
+                const offer = await p2pPeerConn.createOffer();
+                await p2pPeerConn.setLocalDescription(offer);
+                socket.emit('call-media', {
+                    targetSocketId: p2pTargetSocketId, callId: p2pCallId,
+                    type: 'offer', data: p2pPeerConn.localDescription
+                });
+            } catch (e) { console.error('[P2P] create offer error', e); }
+        });
+        socket.on('call-media', async (data) => {
+            if (data.isAdmin || !p2pCallId || data.callId !== p2pCallId) return;
+            try {
+                if (data.type === 'offer') {
+                    await adminP2PHandleOffer(data);
+                } else if (data.type === 'answer' && p2pPeerConn) {
+                    await p2pPeerConn.setRemoteDescription(new RTCSessionDescription(data.data));
+                } else if (data.type === 'ice-candidate' && p2pPeerConn && data.data) {
+                    await p2pPeerConn.addIceCandidate(new RTCIceCandidate(data.data));
+                }
+            } catch (e) { console.error('[P2P] media error', e); }
+        });
+        socket.on('call-rejected', (data) => {
+            if (!p2pCallId || data.callId !== p2pCallId) return;
+            adminP2PAppendMsg('系统', '对方拒绝了通话', 'sys');
+            adminP2PEndCall();
+        });
+        socket.on('call-ended', (data) => {
+            if (!p2pCallId || data.callId !== p2pCallId) return;
+            adminP2PAppendMsg('系统', '通话已结束', 'sys');
+            adminP2PEndCall();
+        });
+
+        function adminP2PEndCall() {
+            if (p2pCallId && p2pTargetSocketId) {
+                socket.emit('call-end', { targetSocketId: p2pTargetSocketId, callId: p2pCallId });
+            }
+            p2pCallId = null;
+            p2pCallType = null;
+            if (p2pPeerConn) { try { p2pPeerConn.close(); } catch (e) {} p2pPeerConn = null; }
+            if (p2pLocalStream) { p2pLocalStream.getTracks().forEach(t => t.stop()); p2pLocalStream = null; }
+            const lv = document.getElementById('p2pLocalVideo');
+            const rv = document.getElementById('p2pRemoteVideo');
+            if (lv) lv.srcObject = null;
+            if (rv) rv.srcObject = null;
+            document.getElementById('p2pVideos').classList.remove('active');
+        }
+
         // 更改标题相关函数
         function openChangeTitleModal(socketId, username) {
             selectedSocketId = socketId;
@@ -5929,250 +6030,6 @@
             }
         });
         
-        // ── 给用户显示弹窗：标题 / 内容(HTML) / 按钮均由管理员现场定制 ──
-        let sendPopupCtx = { socketId: '', username: '' };
-
-        function openSendPopupModal(socketId, username) {
-            sendPopupCtx = { socketId: socketId || '', username: username || '' };
-            const t = document.getElementById('sendPopupTarget');
-            if (t) t.textContent = username || socketId || '';
-            const titleEl = document.getElementById('sendPopupTitle');
-            if (titleEl) titleEl.value = '通知';
-            const contentEl = document.getElementById('sendPopupContent');
-            if (contentEl) contentEl.value = '';
-            const rows = document.getElementById('sendPopupButtonRows');
-            if (rows) rows.innerHTML = '';
-            document.getElementById('sendPopupModal').classList.add('active');
-        }
-
-        function closeSendPopupModal() {
-            document.getElementById('sendPopupModal').classList.remove('active');
-        }
-
-        // 按钮类型（不再需要手写 link: / js: 前缀）
-        const POPUP_BTN_TYPES = [
-            ['close', '关闭弹窗'],
-            ['link', '打开链接'],
-            ['js', '执行代码'],
-            ['quick', '快捷操作…']
-        ];
-
-        // 客户端内置快捷操作白名单：value 会作为 quick:xxx 下发，客户端按名映射调用
-        const QUICK_ACTIONS = [
-            { value: 'openSettings', label: '⚙️ 打开设置', desc: '打开客户端设置面板' },
-            { value: 'openUsers', label: '👥 用户列表', desc: '显示在线用户列表' },
-            { value: 'openFriends', label: '💑 好友列表', desc: '打开好友列表' },
-            { value: 'openCall', label: '📞 发起通话', desc: '打开通话选择面板（音频/视频、WebRTC/Socket.io）' },
-            { value: 'openInteractive', label: '🎮 互动中心', desc: '打开游戏/互动中心' },
-            { value: 'openWhiteboard', label: '🎨 白板', desc: '打开共享白板' },
-            { value: 'toggleEmoji', label: '😀 表情面板', desc: '展开或收起表情面板' },
-            { value: 'openCodeBlock', label: '📝 代码块', desc: '打开代码块编辑器' },
-            { value: 'openDocument', label: '📄 文档', desc: '打开文档面板' },
-            { value: 'openPlugins', label: '🔌 插件', desc: '打开插件面板' },
-            { value: 'openInviteCodes', label: '🔑 邀请码管理', desc: '打开通话邀请码管理' },
-            { value: 'openDebug', label: '🐞 调试菜单', desc: '打开调试菜单' },
-            { value: 'tetris', label: '🧱 俄罗斯方块', desc: '打开俄罗斯方块游戏' },
-            { value: 'snake', label: '🐍 贪吃蛇', desc: '打开贪吃蛇游戏' },
-            { value: 'trivia', label: '🧠 答题', desc: '打开知识问答' },
-            { value: 'typing', label: '⌨️ 打字', desc: '打开打字游戏' },
-            { value: 'go', label: '⚫ 五子棋', desc: '打开五子棋' },
-            { value: 'guessNumber', label: '🔢 猜数字', desc: '打开猜数字游戏' },
-            { value: 'bomb', label: '💣 扫雷', desc: '打开扫雷游戏' },
-            { value: 'rps', label: '✊ 石头剪刀布', desc: '打开石头剪刀布' },
-            { value: 'reaction', label: '⚡ 反应游戏', desc: '打开反应速度游戏' },
-        ];
-
-        let quickActionTarget = null; // 正在编辑的按钮行
-
-        function openQuickActionModal(row) {
-            quickActionTarget = row;
-            const box = document.getElementById('quickActionList');
-            if (!box) return;
-            const current = String((row.querySelector('.popup-btn-param') || {}).value || '').replace(/^quick:/, '');
-            const selected = current.split(',').filter(Boolean);
-            box.innerHTML = '';
-            QUICK_ACTIONS.forEach((a) => {
-                const label = document.createElement('label');
-                label.style.cssText = 'display:flex;gap:4px;align-items:flex-start;padding:8px;border:1px solid #ddd;border-radius:6px;cursor:pointer;font-size:13px;';
-                const cb = document.createElement('input');
-                cb.type = 'checkbox';
-                cb.value = a.value;
-                cb.checked = selected.indexOf(a.value) !== -1;
-                cb.style.cssText = 'margin:1px 0 0;flex:0 0 auto;width:15px;height:15px;';
-                const txt = document.createElement('div');
-                txt.style.cssText = 'flex:1;min-width:0;';
-                txt.innerHTML = '<div><b>' + a.label + '</b></div><div style="color:#999;font-size:11px;">' + a.desc + '</div>';
-                label.appendChild(cb);
-                label.appendChild(txt);
-                box.appendChild(label);
-            });
-            document.getElementById('quickActionModal').classList.add('active');
-        }
-
-        function closeQuickActionModal() {
-            document.getElementById('quickActionModal').classList.remove('active');
-            quickActionTarget = null;
-        }
-
-        function confirmQuickActions() {
-            if (!quickActionTarget) { closeQuickActionModal(); return; }
-            const box = document.getElementById('quickActionList');
-            const picked = box ? Array.from(box.querySelectorAll('input:checked')).map((cb) => cb.value) : [];
-            if (!picked.length) { alert('请至少选择一个操作'); return; }
-            const param = quickActionTarget.querySelector('.popup-btn-param');
-            if (param) param.value = 'quick:' + picked.join(',');
-            // 若按钮文字为空，自动填第一个操作的名称
-            const label = quickActionTarget.querySelector('.popup-btn-label');
-            if (label && !String(label.value).trim()) {
-                const first = QUICK_ACTIONS.find((a) => a.value === picked[0]);
-                label.value = first ? first.label : '快捷操作';
-            }
-            // 同步「选择操作」按钮上的数量提示
-            const qbtn = quickActionTarget.querySelector('.popup-quick-btn');
-            if (qbtn) qbtn.textContent = '已选 ' + picked.length + ' 项 · 点击修改';
-            closeQuickActionModal();
-        }
-
-        // 添加一行按钮：文字 / 颜色 / 类型 / 参数
-        function addPopupButtonRow(label, className, action) {
-            const rows = document.getElementById('sendPopupButtonRows');
-            if (!rows) return;
-            if (rows.children.length >= 8) { alert('最多 8 个按钮'); return; }
-
-            // 兼容旧写法：从 action 反解出类型与参数
-            const act = String(action || '').trim();
-            let initType = 'close';
-            let initArg = '';
-            if (act.indexOf('link:') === 0) { initType = 'link'; initArg = act.slice(5); }
-            else if (act.indexOf('js:') === 0) { initType = 'js'; initArg = act.slice(3); }
-            else if (act.indexOf('quick:') === 0) { initType = 'quick'; initArg = act.slice(6); }
-
-            const wrap = document.createElement('div');
-            wrap.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;';
-
-            const inp = document.createElement('input');
-            inp.type = 'text';
-            inp.placeholder = '按钮文字';
-            inp.value = label || '';
-            inp.className = 'popup-btn-label';
-            inp.style.cssText = 'flex:1;min-width:90px;padding:6px;border:1px solid #ddd;border-radius:4px;';
-
-            const sel = document.createElement('select');
-            sel.className = 'popup-btn-cls';
-            sel.style.cssText = 'padding:6px;border:1px solid #ddd;border-radius:4px;';
-            [['btn-primary', '蓝'], ['btn-success', '绿'], ['btn-danger', '红'], ['btn-warning', '黄'], ['btn-info', '青'], ['btn-cancel', '灰']].forEach((pair) => {
-                const o = document.createElement('option');
-                o.value = pair[0];
-                o.textContent = pair[1];
-                if ((className || 'btn-primary') === pair[0]) o.selected = true;
-                sel.appendChild(o);
-            });
-
-            const typeSel = document.createElement('select');
-            typeSel.className = 'popup-btn-type';
-            typeSel.style.cssText = 'padding:6px;border:1px solid #ddd;border-radius:4px;';
-            POPUP_BTN_TYPES.forEach((pair) => {
-                const o = document.createElement('option');
-                o.value = pair[0];
-                o.textContent = pair[1];
-                if (initType === pair[0]) o.selected = true;
-                typeSel.appendChild(o);
-            });
-
-            const argInput = document.createElement('input');
-            argInput.type = 'text';
-            argInput.className = 'popup-btn-param';
-            argInput.value = initArg || '';
-            argInput.style.cssText = 'flex:1.6;min-width:120px;padding:6px;border:1px solid #ddd;border-radius:4px;';
-
-            const syncArg = () => {
-                const t = typeSel.value;
-                if (t === 'link') {
-                    argInput.style.display = '';
-                    argInput.placeholder = '网址，如 https://example.com';
-                } else if (t === 'js') {
-                    argInput.style.display = '';
-                    argInput.placeholder = '要执行的代码，如 alert("hi")';
-                } else if (t === 'quick') {
-                    // 快捷操作：隐藏参数输入框，显示「选择操作」按钮
-                    argInput.style.display = 'none';
-                    let qbtn = wrap.querySelector('.popup-quick-btn');
-                    if (!qbtn) {
-                        qbtn = document.createElement('button');
-                        qbtn.type = 'button';
-                        qbtn.className = 'btn btn-warning popup-quick-btn';
-                        qbtn.style.cssText = 'font-size:12px;padding:6px 10px;white-space:nowrap;';
-                        qbtn.onclick = () => openQuickActionModal(wrap);
-                        wrap.insertBefore(qbtn, del);
-                    }
-                    const names = String(argInput.value || '').replace(/^quick:/, '').split(',').filter(Boolean);
-                    qbtn.textContent = names.length ? ('已选 ' + names.length + ' 项 · 点击修改') : '选择操作…';
-                    qbtn.style.display = '';
-                } else {
-                    argInput.style.display = 'none';
-                    argInput.value = '';
-                    const qbtn = wrap.querySelector('.popup-quick-btn');
-                    if (qbtn) qbtn.style.display = 'none';
-                }
-            };
-            typeSel.onchange = syncArg;
-
-            const del = document.createElement('button');
-            del.type = 'button';
-            del.textContent = '✕';
-            del.style.cssText = 'padding:6px 10px;border:1px solid #ddd;border-radius:4px;background:#fff;cursor:pointer;';
-            del.onclick = () => wrap.remove();
-
-            wrap.appendChild(inp);
-            wrap.appendChild(sel);
-            wrap.appendChild(typeSel);
-            wrap.appendChild(argInput);
-            wrap.appendChild(del);
-            rows.appendChild(wrap);
-            syncArg();
-        }
-
-        function collectPopupButtons() {
-            const rows = document.getElementById('sendPopupButtonRows');
-            if (!rows) return [];
-            const out = [];
-            Array.from(rows.children).forEach((row) => {
-                const label = (row.querySelector('.popup-btn-label') || {}).value || '';
-                const cls = (row.querySelector('.popup-btn-cls') || {}).value || 'btn-primary';
-                const type = (row.querySelector('.popup-btn-type') || {}).value || 'close';
-                const arg = (row.querySelector('.popup-btn-param') || {}).value || '';
-                if (!String(label).trim()) return;
-                let action = 'close';
-                if (type === 'link') action = 'link:' + String(arg).trim();
-                else if (type === 'js') action = 'js:' + String(arg);
-                else if (type === 'quick') {
-                    const q = String(arg).replace(/^quick:/, '');
-                    action = q ? ('quick:' + q) : 'quick:';
-                }
-                out.push({ label: String(label).trim(), className: cls, action: action, index: out.length });
-            });
-            return out;
-        }
-
-        function sendPopupToUser() {
-            const socketId = sendPopupCtx.socketId;
-            if (!socketId) { alert('没有目标用户'); return; }
-            const titleEl = document.getElementById('sendPopupTitle');
-            const contentEl = document.getElementById('sendPopupContent');
-            const title = String((titleEl && titleEl.value) || '').trim() || '通知';
-            const content = String((contentEl && contentEl.value) || '');
-            if (!content.trim()) { alert('请填写弹窗内容'); return; }
-            const buttons = collectPopupButtons();
-            for (const b of buttons) {
-                if (b.action === 'link:') { alert('按钮「' + b.label + '」选了「打开链接」，但没填网址'); return; }
-                if (b.action === 'js:') { alert('按钮「' + b.label + '」选了「执行代码」，但代码为空'); return; }
-                if (b.action === 'quick:') { alert('按钮「' + b.label + '」选了「快捷操作」，但还没选择操作'); return; }
-            }
-            if (!confirm('确定把这个弹窗显示给「' + (sendPopupCtx.username || '该用户') + '」吗？')) return;
-            socket.emit('admin-send-custom-popup', { socketId: socketId, title: title, content: content, buttons: buttons });
-            closeSendPopupModal();
-        }
-
         // 角色设置相关函数
         let selectedRoleSocketId = null;
         
@@ -7517,64 +7374,8 @@
             // 更新用户行为详情
             updateUserBehaviorList(data.behaviorDetails);
             
-            // 渲染三个图表（纯 HTML/CSS，无需外部库）
-            renderAnalyticsCharts(data);
+            // 这里可以添加图表渲染代码，使用Chart.js或其他图表库
         });
-
-        // 用户行为分析图表：用横向条形图展示，避免依赖外部图表库
-        function renderAnalyticsCharts(data) {
-            const stats = data.stats || {};
-            const details = data.behaviorDetails || [];
-            // 1) 用户活跃度：按 behaviorDetails 的 activityScore 画条形图
-            const actEl = document.getElementById('userActivityChart');
-            if (actEl) {
-                const top = details.slice(0, 10);
-                const max = Math.max(1, ...top.map(u => u.activityScore || 0));
-                actEl.innerHTML = top.length ? top.map(u => `
-                    <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;">
-                        <span style="width:100px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;">${escapeHtml(u.username)}</span>
-                        <div style="flex:1;background:#e9ecef;border-radius:4px;height:20px;">
-                            <div style="width:${Math.round((u.activityScore||0)/max*100)}%;height:100%;background:linear-gradient(90deg,#667eea,#764ba2);border-radius:4px;"></div>
-                        </div>
-                        <span style="width:50px;text-align:right;font-size:13px;">${u.activityScore||0}</span>
-                    </div>`).join('') : '<div class="empty-state">暂无活跃数据</div>';
-            }
-            // 2) 消息类型分布：用统计里的数字画饼状比例条
-            const typeEl = document.getElementById('messageTypeChart');
-            if (typeEl) {
-                const total = stats.totalMessages || 0;
-                const types = [
-                    { name: '文本消息', v: Number((document.getElementById('textMessagesCount') || {}).textContent) || 0, c: '#667eea' },
-                    { name: '图片消息', v: Number((document.getElementById('todayImagesCount') || {}).textContent) || 0, c: '#11998e' },
-                    { name: '文件消息', v: Number((document.getElementById('todayFilesCount') || {}).textContent) || 0, c: '#fc4a1a' }
-                ];
-                const sum = types.reduce((a, b) => a + b.v, 0) || 1;
-                typeEl.innerHTML = `
-                    <div style="display:flex;height:28px;border-radius:6px;overflow:hidden;margin-bottom:12px;">
-                    ${types.map(t => `<div style="width:${Math.round(t.v/sum*100)}%;background:${t.c};" title="${t.name}: ${t.v}"></div>`).join('')}
-                    </div>` + types.map(t => `
-                    <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;font-size:13px;">
-                        <span style="width:12px;height:12px;background:${t.c};border-radius:2px;"></span>
-                        <span style="flex:1;">${t.name}</span><b>${t.v}</b>
-                    </div>`).join('') + `<div style="margin-top:8px;color:#666;font-size:12px;">消息总数：${total}</div>`;
-            }
-            // 3) 用户留存率：用环形进度展示
-            const retEl = document.getElementById('userRetentionChart');
-            if (retEl) {
-                const rate = Math.round((stats.retentionRate || 0) * 100);
-                retEl.innerHTML = `
-                    <div style="display:flex;align-items:center;justify-content:center;gap:30px;">
-                        <div style="width:140px;height:140px;border-radius:50%;background:conic-gradient(#28a745 ${rate}%, #e9ecef 0);display:flex;align-items:center;justify-content:center;">
-                            <div style="width:100px;height:100px;border-radius:50%;background:white;display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:bold;color:#28a745;">${rate}%</div>
-                        </div>
-                        <div style="font-size:13px;color:#666;line-height:1.8;">
-                            <div>平均在线：<b>${stats.avgOnlineTime || 0} 分钟</b></div>
-                            <div>响应率：<b>${Math.round((stats.responseRate || 0) * 100)}%</b></div>
-                            <div>活跃用户：<b>${stats.activeUsers || 0}</b></div>
-                        </div>
-                    </div>`;
-            }
-        }
         
         function updateUserBehaviorList(behaviorDetails) {
             const behaviorList = document.getElementById('userBehaviorList');
@@ -8273,23 +8074,6 @@
             }
         });
         
-
-        // 推送结果回执
-        socket.on('custom-popup-sent', (res) => {
-            if (res && res.ok) {
-                alert('已推送给 ' + (res.username || '用户') + '，对方会立即弹出');
-            } else {
-                alert('推送失败：' + ((res && res.message) || '未知错误'));
-            }
-        });
-
-        // 用户点击了弹窗按钮
-        socket.on('custom-popup-action', (res) => {
-            if (!res) return;
-            const t = res.at ? new Date(res.at).toLocaleTimeString() : '';
-            alert('「' + (res.username || '用户') + '」' + t + ' 点击了弹窗按钮：' + (res.label || ''));
-        });
-
         // 监听用户设置响应
         socket.on('admin-user-settings', (data) => {
             document.getElementById('lockUserSettings').checked = data.settings.locked || false;
@@ -10813,7 +10597,7 @@ if (typeof userSettings !== 'undefined') {
                         </div>
                         <div style="display:flex;gap:8px;">
                             <button class="btn btn-primary" onclick="viewAiGameDetails('${game.id}')">👁️ 查看</button>
-                            ${isPlaying ? `<button class="btn btn-warning" onclick="forceAiMove('${game.id}', '${game.type}')">🎯 指定AI行动</button>` : ''}
+                            ${isPlaying ? `<button class="btn btn-warning" onclick="forceAiMove('${game.id}')">⚡ 强制AI行动</button>` : ''}
                             ${isPlaying ? `<button class="btn btn-danger" onclick="endAiGame('${game.id}')">⏹️ 结束</button>` : ''}
                         </div>
                     </div>
@@ -10906,47 +10690,20 @@ if (typeof userSettings !== 'undefined') {
     }
 
     // 强制 AI 行动
-    async function forceAiMove(gameId, gameType) {
-        let params = {};
-        let desc = '';
-        if (gameType === 'gomoku' || gameType === 'go') {
-            const x = prompt('指定 AI 落子的 X 坐标（0-14）：', '');
-            if (x === null) return;
-            const y = prompt('指定 AI 落子的 Y 坐标（0-14）：', '');
-            if (y === null) return;
-            params = { x: parseInt(x), y: parseInt(y) };
-            desc = `落子 (${params.x}, ${params.y})`;
-        } else if (gameType === 'guess-number') {
-            const n = prompt('指定 AI 猜的数字（1-100）：', '');
-            if (n === null) return;
-            params = { guess: parseInt(n) };
-            desc = `猜 ${params.guess}`;
-        } else if (gameType === 'rps') {
-            const c = prompt('指定 AI 出招（rock/paper/scissors）：', 'rock');
-            if (c === null) return;
-            params = { choice: c.trim() };
-            desc = `出 ${params.choice}`;
-        } else if (gameType === 'bomb') {
-            const cnt = prompt('指定 AI 报几个数（1-3）：', '1');
-            if (cnt === null) return;
-            params = { count: parseInt(cnt) };
-            desc = `报 ${params.count} 个数`;
-        } else {
-            // pictionary/typing/snake 等：直接触发 AI 行动
-            desc = '自动行动';
-        }
-        if (!confirm('确定要让 AI ' + desc + ' 吗？')) return;
-
+    async function forceAiMove(gameId) {
+        if (!confirm('确定要强制 AI 立即行动吗？')) return;
+        
         try {
             const res = await fetch('/api/admin/ai-games/force-move', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ gameId, params })
+                body: JSON.stringify({ gameId })
             });
             const data = await res.json();
+            
             if (data.success) {
-                showAdminNotif('AI 已执行: ' + desc);
-                loadAiGames();
+                showAdminNotif('AI 已执行行动');
+                loadAiGames(); // 刷新状态
             } else {
                 alert('操作失败: ' + data.error);
             }
@@ -11269,19 +11026,11 @@ if (typeof userSettings !== 'undefined') {
     // ==================== 互动中心管理结束 ====================
 
     // ==================== 权限项点击切换函数 ====================
-    // 刷新所有权限项的选中视觉（checkbox 被隐藏，必须靠 CSS 类体现状态）
-    function refreshPermVisuals() {
-        document.querySelectorAll('.permission-item').forEach(function (el) {
-            const cb = el.querySelector('input[type=checkbox]');
-            if (cb) el.classList.toggle('selected', cb.checked);
-        });
-    }
-
     function togglePermItem(element, checkboxId) {
         const checkbox = document.getElementById(checkboxId);
         if (checkbox) {
             checkbox.checked = !checkbox.checked;
-            refreshPermVisuals(); // 立即同步选中视觉
+            // 添加点击动画效果
             element.style.transform = 'scale(0.98)';
             setTimeout(() => {
                 element.style.transform = 'scale(1)';
@@ -11335,7 +11084,6 @@ if (typeof userSettings !== 'undefined') {
             document.getElementById('permBtnCreateRoom').checked = perms.btnCreateRoom !== false;
             document.getElementById('permBtnInvite').checked = perms.btnInvite !== false;
             document.getElementById('permBtnKick').checked = perms.btnKick !== false;
-            refreshPermVisuals(); // 加载后同步选中态视觉
         } catch (e) { alert('加载失败: ' + e.message); }
     }
 
@@ -11401,7 +11149,6 @@ if (typeof userSettings !== 'undefined') {
     async function resetPagePermissions() {
         if (!confirm('确定要重置为默认权限吗？')) return;
         document.querySelectorAll('.page-perm-check, .btn-perm-check').forEach(cb => cb.checked = true);
-        refreshPermVisuals();
         await savePagePermissions();
         await saveButtonPermissions();
         showAdminNotif('权限已重置为默认');
@@ -11832,83 +11579,6 @@ if (typeof userSettings !== 'undefined') {
     }
 
     // ==================== APP管理结束 ====================
-
-    // ==================== 加入房间 / 批量加入（从精简版移植回来）====================
-    // 管理员加入指定房间
-    function joinRoom() {
-        const name = document.getElementById('joinRoomName').value.trim();
-        const password = document.getElementById('joinRoomPassword').value.trim() || null;
-        if (!name) { alert('请输入房间名'); return }
-        socket.emit('admin-join-room', { roomName: name, password: password });
-        const okHandler = (data) => {
-            alert('加入房间成功: ' + data.message);
-            document.getElementById('joinRoomName').value = '';
-            document.getElementById('joinRoomPassword').value = '';
-            loadRooms();
-            socket.off('admin-join-room-success', okHandler);
-        };
-        const errHandler = (error) => {
-            alert('加入房间失败: ' + (error.message || '未知错误'));
-            socket.off('admin-join-room-error', errHandler);
-        };
-        socket.on('admin-join-room-success', okHandler);
-        socket.on('admin-join-room-error', errHandler);
-        setTimeout(() => {
-            socket.off('admin-join-room-success', okHandler);
-            socket.off('admin-join-room-error', errHandler);
-        }, 30000);
-    }
-
-    // 管理员直接进入房间
-    function enterRoom(roomName, password) {
-        if (!confirm('确定要进入房间 "' + roomName + '" 吗？')) return;
-        socket.emit('admin-enter-room', { roomName: roomName, password: password || null });
-        const okHandler = (data) => {
-            alert('进入房间成功: ' + data.message);
-            loadRooms();
-            socket.off('admin-enter-room-success', okHandler);
-        };
-        const errHandler = (error) => {
-            alert('进入房间失败: ' + (error.message || '未知错误'));
-            socket.off('admin-enter-room-error', errHandler);
-        };
-        socket.on('admin-enter-room-success', okHandler);
-        socket.on('admin-enter-room-error', errHandler);
-        setTimeout(() => {
-            socket.off('admin-enter-room-success', okHandler);
-            socket.off('admin-enter-room-error', errHandler);
-        }, 30000);
-    }
-
-    // 批量加入房间 - 弹出提示
-    function batchJoinRoomsPrompt() {
-        const roomNames = prompt('请输入房间名，多个房间用逗号分隔：', '');
-        if (!roomNames || !roomNames.trim()) return;
-        const names = roomNames.split(',').map(n => n.trim()).filter(Boolean);
-        if (names.length === 0) return;
-        if (confirm('确定要批量加入以下 ' + names.length + ' 个房间吗？\n' + names.join('\n'))) {
-            batchJoinRooms(names);
-        }
-    }
-
-    // 批量加入房间 - 执行（串行，每个间隔 500ms）
-    function batchJoinRooms(roomNames) {
-        let successCount = 0, failCount = 0;
-        roomNames.forEach((roomName, index) => {
-            setTimeout(() => {
-                socket.emit('admin-join-room', { roomName: roomName, password: null });
-                socket.once('admin-join-room-success', () => { successCount++ });
-                socket.once('admin-join-room-error', () => { failCount++ });
-                if (index === roomNames.length - 1) {
-                    setTimeout(() => {
-                        alert('批量加入完成：成功 ' + successCount + ' 个，失败 ' + failCount + ' 个');
-                        loadRooms();
-                    }, 2000);
-                }
-            }, index * 500);
-        });
-    }
-    // ==================== 加入房间结束 ====================
     </script>
 </body>
 </html>
