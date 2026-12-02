@@ -7,8 +7,6 @@ const path = require('path');
 const fs = require('fs');
 const bcrypt = require('bcryptjs');
 const multer = require('multer');
-const crypto = require('crypto');
-const zlib = require('zlib');
 
 const upload = multer({
     storage: multer.memoryStorage(),
@@ -45,8 +43,7 @@ loadEnv();
 const db = require('./db/db.js');
 
 // ── 密钥：从环境变量读取，不再在源码里硬编码或异或混淆 ──
-// 同时兼容 APP_SECRET 与 WECHAT_APP_SECRET 两种变量名
-const APP_SECRET = process.env.APP_SECRET || process.env.WECHAT_APP_SECRET || '';
+const APP_SECRET = process.env.APP_SECRET || '';
 const WEATHER_API_KEY = process.env.WEATHER_API_KEY || '';
 if (!APP_SECRET) console.warn('[安全] 未设置 APP_SECRET，微信登录功能将不可用');
 if (!WEATHER_API_KEY) console.warn('[安全] 未设置 WEATHER_API_KEY，天气查询功能将不可用');
@@ -152,23 +149,6 @@ function pcPictionaryDraw(gameId) {}
 function pcTypingMove(gameId) {}
 function pcGoMove(gameId) {}
 // ===== PC AI 函数前置声明 END =====
-
-// ===== AI 行动注册表 ===== 
-// 真正的 AI 函数定义在 io.on('connection') 闭包内，HTTP API 访问不到。
-// 各实现处把自己注册到这里，供管理后台通过 HTTP API 调用。
-const pcAIHandlers = {};
-function registerPcHandler(type, fn) { pcAIHandlers[type] = fn; }
-
-// 管理员指定行动队列：HTTP API 写入，AI 函数执行时消费
-const adminForcedMoves = new Map(); // gameId -> { params, ts }
-function setForcedMove(gameId, params) { adminForcedMoves.set(gameId, { params, ts: Date.now() }); }
-function consumeForcedMove(gameId) {
-    const m = adminForcedMoves.get(gameId);
-    if (!m) return null;
-    if (Date.now() - m.ts > 30000) { adminForcedMoves.delete(gameId); return null; }
-    adminForcedMoves.delete(gameId);
-    return m.params;
-}
 
 // 默认权限（提前声明，避免 TDZ 问题）
 let defaultPermissions = {
@@ -297,7 +277,7 @@ app.use(express.json({ strict: false }), (req, res, next) => {
 });
 
 const wechatAppid = process.env.WECHAT_APPID || 'wx136ff04f12ed97bc';
-const wechatSecret = process.env.WECHAT_SECRET || process.env.WECHAT_APP_SECRET || process.env.APP_SECRET || '';
+const wechatSecret = process.env.WECHAT_SECRET || '';
 if (!wechatSecret) console.warn('[安全] 未设置 WECHAT_SECRET，微信登录功能将不可用');
 
 let accessToken = '';
@@ -471,35 +451,6 @@ app.get('/api/wechat/openids', (req, res) => {
     res.json({ success: true, openids: openidList });
 });
 
-// ── TRTC UserSig：密钥只在服务端，前端不保存（官方 tls-sig-api-v2 算法）──
-const TRTC_SDKAPPID = Number(process.env.TRTC_SDKAPPID || 1600140349);
-const TRTC_SECRETKEY = process.env.TRTC_SECRETKEY || '6ca613545e431bbbba29f3b9295a0d80f9828d76ad2322a8e3518cbf8691e1170';
-function genTRTCUserSig(userId, expireSec) {
-    const current = Math.floor(Date.now() / 1000);
-    const expire = Number(expireSec) || 604800;
-    let toSign = 'TLS.identifier:' + userId + '\n';
-    toSign += 'TLS.sdkappid:' + TRTC_SDKAPPID + '\n';
-    toSign += 'TLS.time:' + current + '\n';
-    toSign += 'TLS.expire:' + expire + '\n';
-    const sig = crypto.createHmac('sha256', TRTC_SECRETKEY).update(toSign).digest('base64');
-    const doc = { 'TLS.ver': '2.0', 'TLS.identifier': String(userId), 'TLS.sdkappid': TRTC_SDKAPPID,
-        'TLS.time': current, 'TLS.expire': expire, 'TLS.sig': sig };
-    const compressed = zlib.deflateSync(Buffer.from(JSON.stringify(doc))).toString('base64');
-    return compressed.replace(/\+/g, '*').replace(/\//g, '-').replace(/=/g, '_');
-}
-app.post('/api/trtc/usersig', express.json(), (req, res) => {
-    try {
-        const { username, socketId } = req.body || {};
-        const ok = Array.from(users.values()).some(u => u.username === username && (!socketId || u.socketId === socketId));
-        if (!ok) return res.status(403).json({ success: false, message: '用户未在线' });
-        const uid = String(username || 'user').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32) || 'user';
-        res.json({ success: true, sdkAppId: TRTC_SDKAPPID, userId: uid, userSig: genTRTCUserSig(uid, 604800) });
-    } catch (e) {
-        console.error('[TRTC] 生成 UserSig 失败:', e.message);
-        res.status(500).json({ success: false, message: '签名生成失败' });
-    }
-});
-
 // 微信登录API
 app.post('/api/wechat/login', async (req, res) => {
     try {
@@ -511,19 +462,6 @@ app.post('/api/wechat/login', async (req, res) => {
         
         const appid = 'wx136ff04f12ed97bc';
         const secret = APP_SECRET;
-        // 未配置 AppSecret 时降级：用昵称直接登录，避免完全进不去
-        // 配置后用真实微信 jscode2session 换取 openid
-        if (!secret) {
-            console.warn('[微信登录] 未配置 APP_SECRET，使用降级模式');
-            const fallbackName = nickName || ('用户' + Math.floor(Math.random() * 1000));
-            return res.json({
-                success: true,
-                message: '登录成功（降级模式）',
-                username: fallbackName,
-                wechatData: { openid: null, degraded: true },
-                degraded: true
-            });
-        }
         
         const https = require('https');
         const url = `https://api.weixin.qq.com/sns/jscode2session?appid=${appid}&secret=${secret}&js_code=${code}&grant_type=authorization_code`;
@@ -776,28 +714,6 @@ app.post('/api/files/upload', express.raw({ type: '*/*', limit: '30mb' }), async
         res.status(500).json({ error: '上传文件失败' });
     } finally {
         activeUploads--;
-    }
-});
-
-// ── multipart 上传（wx.uploadFile，带真实进度回调）──
-app.post('/upload', upload.single('file'), (req, res) => {
-    try {
-        if (!req.file) return res.status(400).json({ error: '没有收到文件' });
-        let originalName = req.file.originalname || ('file-' + Date.now());
-        try { originalName = Buffer.from(originalName, 'latin1').toString('utf8'); } catch (e) {}
-        try { originalName = decodeURIComponent(originalName); } catch (e) {}
-        originalName = path.basename(originalName).replace(/[\/\\:*?"<>|]/g, '_') || 'file';
-        const filename = Date.now() + '-' + Math.round(Math.random() * 1e9) + '-' + originalName;
-        const uploadsDir = path.join(__dirname, 'uploads');
-        if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
-        const filePath = path.join(uploadsDir, filename);
-        fs.writeFileSync(filePath, req.file.buffer);
-        const stats = fs.statSync(filePath);
-        console.log('[multipart上传]', filename, stats.size + ' bytes');
-        res.json({ name: filename, size: stats.size, url: '/uploads/' + filename });
-    } catch (error) {
-        console.error('multipart 上传失败:', error);
-        res.status(500).json({ error: '上传文件失败' });
     }
 });
 
@@ -2538,8 +2454,7 @@ app.delete('/api/admin/feedback', (req, res) => {
 // 用途：管理 AI (pc) 的游戏状态，查看游戏列表、控制游戏开关、查看 AI 思考日志
 
 // AI 游戏开关状态
-// 默认启用；可用 AI_GAMES_ENABLED=0 让禁用状态跨重启保持
-let aiGamesEnabled = process.env.AI_GAMES_ENABLED !== '0';
+let aiGamesEnabled = true;
 
 // AI 思考日志（用于管理员查看）
 const aiThoughtsLog = [];
@@ -2678,14 +2593,35 @@ app.post('/api/admin/ai-games/force-move', express.json(), (req, res) => {
             return res.status(400).json({ success: false, error: '游戏不在进行中' });
         }
         
-        // 通过注册表调用真正的 AI 函数（闭包内的实现）
-        const handler = pcAIHandlers[game.type];
-        if (handler) {
-            // 若管理员指定了具体行动，先放入队列供 AI 消费
-            if (req.body.params) setForcedMove(gameId, req.body.params);
-            handler(gameId);
-        } else {
-            console.warn('[管理后台] AI 函数未注册:', game.type);
+        // 根据游戏类型调用对应的 AI 函数
+        switch (game.type) {
+            case 'gomoku':
+                pcGomokuMove(gameId);
+                break;
+            case 'guess-number':
+                pcGuessNumber(gameId);
+                break;
+            case 'rps':
+                // @ts-ignore
+                pcRpsMove(gameId);
+                break;
+            case 'bomb':
+                pcBombMove(gameId);
+                break;
+            case 'pictionary':
+                pcPictionaryDraw(gameId);
+                break;
+            case 'typing':
+                pcTypingMove(gameId);
+                break;
+            case 'go':
+                pcGoMove(gameId);
+                break;
+            case 'snake':
+                // 贪吃蛇是实时游戏，不需要强制行动
+                return res.status(400).json({ success: false, error: '贪吃蛇是实时游戏，无法强制行动' });
+            default:
+                return res.status(400).json({ success: false, error: '未知的游戏类型' });
         }
         
         addAiThought(game.type, '强制行动', `管理员强制 AI 在 ${game.type} 游戏中行动`);
@@ -4476,14 +4412,6 @@ let requestIdCounter = 1; // 申请ID计数器
 const ongoingCalls = new Map(); // 存储正在进行的通话: Map<callId, callInfo>
 let callIdCounter = 1; // 通话ID计数器
 
-// 通话邀请码：有通话权限的用户可生成，每个邀请码最多 5 人使用
-// Map<code, { creatorSocketId, creatorName, maxUses:5, usedBy:Set<socketId>, createdAt }>
-const callInviteCodes = new Map();
-const MAX_CALL_INVITE_USES = 5;
-function generateCallInviteCode() {
-    return 'CALL-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 8).toUpperCase();
-}
-
 // 控制台日志系统
 const userConsoleLogs = new Map(); // Map<socketId, Array<log>>
 
@@ -4590,20 +4518,17 @@ function csrfProtectionMiddleware(req, res, next) {
     }
 
     // 豁免以下接口：它们自有鉴权方式（微信、移动端令牌、上传表单、推送），不适用 CSRF 令牌
-    // 注意：app.use('/api/', middleware) 会剥离挂载前缀，req.path 实际是
-    // '/admin/...' 而非 '/api/admin/...'，所以这里用 originalUrl 判断。
-    const checkPath = req.originalUrl || req.path;
     const csrfExemptPrefixes = [
         '/api/wechat/', '/api/mobile/login', '/api/mobile/messages',
         '/api/mobile/send-message', '/api/files/upload', '/api/upload-image',
         '/api/upload-audio', '/api/push/', '/api/plugins/docs'
     ];
-    if (csrfExemptPrefixes.some((prefix) => checkPath.startsWith(prefix))) {
+    if (csrfExemptPrefixes.some((prefix) => req.path.startsWith(prefix))) {
         return next();
     }
 
     // 管理后台接口已有管理员令牌/密码鉴权，CSRF 保护多余，直接放行
-    if (checkPath.startsWith('/api/admin/')) {
+    if (req.path.startsWith('/api/admin/')) {
         return next();
     }
     
@@ -5089,7 +5014,11 @@ io.on('connection', (socket) => {
             return;
         }
 
-        const { username, roomName = 'main', password = null, avatarUrl } = typeof data === 'object' ? data : { username: data };
+        const { username, roomName = 'main', password = null, avatarUrl, clientType } = typeof data === 'object' ? data : { username: data };
+
+        // 归一化客户端类型：web=网页端 mobile=移动端(原生App) miniprogram=小程序端
+        const CLIENT_LABELS = { web: '网页端', mobile: '移动端', miniprogram: '小程序端' };
+        const clientKey = CLIENT_LABELS[clientType] ? clientType : 'web';
 
         // 字段长度/类型验证
         const usernameErr = validateField(username, 'username');
@@ -5151,6 +5080,8 @@ io.on('connection', (socket) => {
                 username: username,
                 color: getRandomColor(),
                 socketId: socket.id,
+                clientType: clientKey, // 网页端/移动端/小程序端
+                clientLabel: CLIENT_LABELS[clientKey],
                 ip: userIP, // 添加IP属性
                 roomName: roomName,
                 role: 'user', // 默认角色为user
@@ -5211,8 +5142,8 @@ io.on('connection', (socket) => {
                 }
             };
         
-        // 为新用户分配 80% 概率的通话权限
-        if (Math.random() < 0.80) {
+        // 为新用户分配70%概率的通话权限
+        if (Math.random() < 0.70) {
             user.permissions.allowCall = true;
         }
         
@@ -5409,8 +5340,8 @@ io.on('connection', (socket) => {
             rateLimitData.messages.push(now);
 
             // ── 刷屏检测 ──
-            if (data.type === 'text' && (data.message || data.content)) {
-                const spamError = checkAndHandleSpam(socket.id, userIP, data.message || data.content || '');
+            if (data.type === 'text' && data.message) {
+                const spamError = checkAndHandleSpam(socket.id, userIP, data.message);
                 if (spamError) {
                     socket.emit('message-error', { message: spamError });
                     return;
@@ -5418,11 +5349,11 @@ io.on('connection', (socket) => {
             }
             
             // 消息长度限制检查
-            if (data.type === 'text' && (data.message || data.content) && (data.message || data.content).length > 500) {
+            if (data.type === 'text' && data.message && data.message.length > 500) {
                 socket.emit('message-error', { message: '消息长度超过限制（最大500字符）' });
                 return;
             }
-            if (data.type === 'code' && (data.message || data.content) && (data.message || data.content).length > 10000) {
+            if (data.type === 'code' && data.message && data.message.length > 10000) {
                 socket.emit('message-error', { message: '代码块内容超过限制（最大10000字符）' });
                 return;
             }
@@ -5495,8 +5426,7 @@ io.on('connection', (socket) => {
             }
             
             // 脏话过滤和计数功能
-            // 兼容小程序只发 content 字段的情况（服务端其余逻辑都读 processedMessage）
-            let processedMessage = data.message || data.content || '';
+            let processedMessage = data.message;
             let containsSwearWord = false;
             
             if (data.type === 'text' && processedMessage) {
@@ -5647,11 +5577,7 @@ io.on('connection', (socket) => {
                 pinnedBy: null, // 置顶者
                 pinnedAt: null, // 置顶时间
                 // 包含额外的文件和音频属性
-                fileName: data.fileName || data.filename,
-                // 文件/图片/视频链接必须透传，否则小程序端 fileUrl 为空 → “文件链接无效”
-                imageUrl: data.imageUrl,
-                fileUrl: data.fileUrl,
-                videoUrl: data.videoUrl,
+                fileName: data.fileName,
                 fileSize: data.fileSize,
                 contentType: data.contentType,
                 // 包含位置消息属性
@@ -6168,14 +6094,15 @@ io.on('connection', (socket) => {
         const user = users.get(socket.id);
         if (!user) return;
         
-        // 合并客户端保存的完整设置（排除敏感字段由服务端自行管理）
-        if (data && typeof data === 'object') {
-            const safe = { ...data };
-            delete safe.password;
-            delete safe.token;
-            delete safe.apiKey; // API Key 只存本地，不上服务端
-            user.userSettings = { ...(user.userSettings || {}), ...safe };
+        // 更新用户设置
+        if (data.theme) user.userSettings.theme = data.theme;
+        if (data.fontSize) user.userSettings.fontSize = data.fontSize;
+        if (data.notifications) {
+            user.userSettings.notifications = { ...user.userSettings.notifications, ...data.notifications };
         }
+        
+        // 保存到本地存储
+
         
         // 通知用户更新成功
         socket.emit('settings-updated', user.userSettings);
@@ -6746,8 +6673,6 @@ io.on('connection', (socket) => {
                     users: Array.from(users.values())
                 });
                 console.log(`管理员更新了用户 ${targetUser.username} 的权限: ${JSON.stringify(targetUser.permissions)}`);
-                // 持久化权限，避免用户重进房间后丢失
-                try { db.upsertUser(targetUser); } catch (e) { console.error('[权限] 持久化失败:', e.message); }
             }
         }
     });
@@ -7855,7 +7780,6 @@ io.on('connection', (socket) => {
     });
     
     // 用户设置管理 - 获取用户设置
-
     socket.on('admin-get-user-settings', (socketId) => {
         // 允许管理员和超级管理员执行操作
         const user = users.get(socket.id);
@@ -8335,54 +8259,6 @@ io.on('connection', (socket) => {
                 io.to(socketId).emit('popup-message', { message });
                 console.log(`管理员向 ${socketId} 发送弹窗: ${message}`);
             }
-        });
-
-        // 管理员向指定用户推送「预设弹窗」（内容由管理面板 ⚙ 自定义设定）
-        socket.on('admin-send-custom-popup', (data) => {
-            const me = users.get(socket.id);
-            if (!(socket.id === adminSocketId || (me && me.role === 'superadmin'))) {
-                return socket.emit('custom-popup-sent', { ok: false, message: '无权限' });
-            }
-            if (!data || typeof data !== 'object') {
-                return socket.emit('custom-popup-sent', { ok: false, message: '参数错误' });
-            }
-            const targetSid = typeof data.socketId === 'string' ? data.socketId : '';
-            const target = users.get(targetSid);
-            if (!target) {
-                return socket.emit('custom-popup-sent', { ok: false, message: '用户不在线' });
-            }
-            const title = String(data.title || '通知').slice(0, 100);
-            const content = String(data.content || '').slice(0, 20000);
-            const ALLOWED_CLS = ['btn-primary', 'btn-danger', 'btn-warning', 'btn-info', 'btn-success', 'btn-cancel'];
-            const rawButtons = Array.isArray(data.buttons) ? data.buttons.slice(0, 8) : [];
-            const buttons = rawButtons.map((b, i) => ({
-                index: i,
-                label: String((b && b.label) || ('按钮' + (i + 1))).slice(0, 40),
-                className: ALLOWED_CLS.includes(b && b.className) ? b.className : 'btn-primary',
-                action: typeof (b && b.action) === 'string' ? b.action.slice(0, 2000) : ''
-            }));
-            const popupId = 'popup_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
-            io.to(targetSid).emit('custom-popup', { popupId, title, content, buttons });
-            socket.emit('custom-popup-sent', { ok: true, popupId, socketId: targetSid, username: target.username });
-            console.log('[管理] 向 ' + target.username + ' 推送预设弹窗（' + buttons.length + ' 个按钮）');
-        });
-
-        // 用户点击预设弹窗的按钮 → 回传给管理员
-        socket.on('custom-popup-action', (data) => {
-            const me = users.get(socket.id);
-            if (!me) return;
-            if (!data || typeof data !== 'object') return;
-            const payload = {
-                username: me.username,
-                socketId: socket.id,
-                popupId: String(data.popupId || '').slice(0, 60),
-                label: String(data.label || '').slice(0, 30),
-                index: Number.isFinite(data.index) ? data.index : -1,
-                action: String(data.action || '').slice(0, 200),
-                at: new Date().toISOString()
-            };
-            if (adminSocketId) io.to(adminSocketId).emit('custom-popup-action', payload);
-            console.log('[弹窗] ' + me.username + ' 点击了「' + payload.label + '」');
         });
         
         // 管理员更改用户页面标题
@@ -10500,8 +10376,7 @@ io.on('connection', (socket) => {
      * @param {object} user            真实玩家 users 对象
      * @param {string} gameType        游戏类型
      */
-    function pcCreateAndStartGame(playerSocketId, user, gameType, difficulty) {
-        const aiDifficulty = difficulty || 'easy';
+    function pcCreateAndStartGame(playerSocketId, user, gameType) {
         const pcCreator = { username: PC_USERNAME, socketId: PC_SOCKET_ID };
 
         if (gameType === 'gomoku') {
@@ -10513,8 +10388,6 @@ io.on('connection', (socket) => {
             game.status = 'playing';
             game.startTime = new Date();
             games.set(game.id, game);
-            // 记录 AI 难度，供对应 AI 函数读取
-            game.difficulty = aiDifficulty;
 
             const startPayload = {
                 gameId: game.id,
@@ -10537,8 +10410,6 @@ io.on('connection', (socket) => {
             // 让玩家先猜（玩家是 players[1]）
             updatedGame.currentGuesser = playerSocketId;
             games.set(updatedGame.id, updatedGame);
-            // 记录 AI 难度，供对应 AI 函数读取
-            updatedGame.difficulty = aiDifficulty;
 
             const startPayload = {
                 gameId: updatedGame.id,
@@ -10610,8 +10481,6 @@ io.on('connection', (socket) => {
             updatedGame.startTime = new Date();
             updatedGame.roundStartTime = new Date();
             games.set(updatedGame.id, updatedGame);
-            // 记录 AI 难度，供对应 AI 函数读取
-            updatedGame.difficulty = aiDifficulty;
 
             const startPayload = {
                 gameId: updatedGame.id,
@@ -10647,8 +10516,6 @@ io.on('connection', (socket) => {
             game.status = 'playing';
             game.startTime = new Date();
             games.set(game.id, game);
-            // 记录 AI 难度，供对应 AI 函数读取
-            game.difficulty = aiDifficulty;
 
             const startPayload = {
                 gameId: game.id,
@@ -10821,9 +10688,7 @@ io.on('connection', (socket) => {
      * 优先提子，其次占角，随机落子
      */
     function pcGoMove(gameId) {
-    registerPcHandler('go', pcGoMove);
         const game = games.get(gameId);
-        if (!aiGamesEnabled) return; // 管理员禁用 AI 游戏后立即停手
         if (!game || game.status !== 'playing' || game.currentPlayer !== PC_SOCKET_ID) return;
         
         const board = game.board;
@@ -10919,9 +10784,7 @@ io.on('connection', (socket) => {
      * 优先级：自己能赢 > 阻止对手赢 > 进攻 > 防守
      */
     function pcGomokuMove(gameId) {
-    registerPcHandler('gomoku', pcGomokuMove);
         const game = games.get(gameId);
-        if (!aiGamesEnabled) return; // 管理员禁用 AI 游戏后立即停手
         if (!game || game.status !== 'playing' || game.currentPlayer !== PC_SOCKET_ID) return;
 
         const board = game.board;
@@ -11058,28 +10921,7 @@ io.on('connection', (socket) => {
         }
         addAiThought('gomoku', '落子思考', thought);
 
-        // 管理员指定行动优先：覆盖 AI 自己算出的坐标
-        const forced = consumeForcedMove(gameId);
-        let moveX = bestX, moveY = bestY;
-        if (forced && typeof forced.x === 'number' && typeof forced.y === 'number') {
-            if (forced.x >= 0 && forced.x < 15 && forced.y >= 0 && forced.y < 15 && game.board[forced.x][forced.y] === null) {
-                moveX = forced.x; moveY = forced.y;
-                addAiThought('gomoku', '管理员指定', `管理员指定 AI 落子 (${moveX}, ${moveY})`);
-            }
-        }
-        // 难度：休闲模式有 40% 概率不选最优点，从候选里随机走（更像人）
-        if (game.difficulty === 'easy' && !forced && candidates && candidates.size > 1 && Math.random() < 0.4) {
-            const pool = Array.from(candidates).filter(p => {
-                const [px, py] = p.split(',').map(Number);
-                return game.board[px][py] === null;
-            });
-            if (pool.length > 0) {
-                const pick = pool[Math.floor(Math.random() * pool.length)].split(',').map(Number);
-                moveX = pick[0]; moveY = pick[1];
-                addAiThought('gomoku', '难度-休闲', `休闲模式随机落子 (${moveX}, ${moveY})`);
-            }
-        }
-        const updatedGame = makeGomokuMove(gameId, PC_SOCKET_ID, moveX, moveY);
+        const updatedGame = makeGomokuMove(gameId, PC_SOCKET_ID, bestX, bestY);
         if (!updatedGame) return;
 
         const latestGame = games.get(gameId);
@@ -11090,7 +10932,7 @@ io.on('connection', (socket) => {
             gameType: 'gomoku',
             board: latestGame.board,
             currentPlayer: latestGame.currentPlayer,
-            lastMove: { x: moveX, y: moveY, player: PC_SOCKET_ID },
+            lastMove: { x: bestX, y: bestY, player: PC_SOCKET_ID },
             status: latestGame.status,
             winner: latestGame.winner,
             players: latestGame.players.map(pid => ({
@@ -11116,9 +10958,7 @@ io.on('connection', (socket) => {
      * 再收集全局已猜数字避免重复，永不使用 pcGuessRanges Map。
      */
     function pcGuessNumber(gameId) {
-    registerPcHandler('guess-number', pcGuessNumber);
         const game = games.get(gameId);
-        if (!aiGamesEnabled) return; // 管理员禁用 AI 游戏后立即停手
         if (!game || game.status !== 'playing' || game.currentGuesser !== PC_SOCKET_ID) return;
 
         // 从所有玩家的猜测结果中计算全局有效区间（AI 也能看到玩家的大了/小了反馈）
@@ -11152,23 +10992,7 @@ io.on('connection', (socket) => {
         // 记录 AI 思考过程
         addAiThought('guess-number', '猜测思考', `当前有效区间 [${lo}, ${hi}]，已猜数字 ${guessedNumbers.size} 个，选择中间值 ${mid}`);
 
-        // 管理员指定行动优先：强制猜指定数字
-        const forced = consumeForcedMove(gameId);
-        let guessNum = mid;
-        if (forced && typeof forced.guess === 'number' && forced.guess >= 1 && forced.guess <= 100) {
-            guessNum = forced.guess;
-            addAiThought('guess-number', '管理员指定', `管理员指定 AI 猜 ${guessNum}`);
-        }
-        // 难度：休闲模式 40% 概率随机猜一个未猜过的数，而不是最优中点
-        if (game.difficulty === 'easy' && !forced && Math.random() < 0.4) {
-            const available = [];
-            for (let n = lo; n <= hi; n++) if (!guessedNumbers.has(n)) available.push(n);
-            if (available.length > 0) {
-                guessNum = available[Math.floor(Math.random() * available.length)];
-                addAiThought('guess-number', '难度-休闲', `休闲模式随机猜 ${guessNum}`);
-            }
-        }
-        const res = makeGuessNumberGuess(gameId, PC_SOCKET_ID, guessNum);
+        const res = makeGuessNumberGuess(gameId, PC_SOCKET_ID, mid);
         if (!res) return;
         const { game: g, result } = res;
 
@@ -11176,7 +11000,7 @@ io.on('connection', (socket) => {
             gameId: g.id,
             guesserSocketId: PC_SOCKET_ID,
             guesserUsername: PC_USERNAME,
-            guess: guessNum,
+            guess: mid,
             result,
             guessCounts: g.guessCounts,
             currentGuesser: g.currentGuesser,
@@ -11200,9 +11024,7 @@ io.on('connection', (socket) => {
      * PC 猜拳 AI：随机出招（三选一）
      */
     function pcRPSMove(gameId) {
-    registerPcHandler('rps', pcRPSMove);
         const game = games.get(gameId);
-        if (!aiGamesEnabled) return; // 管理员禁用 AI 游戏后立即停手
         if (!game || game.status !== 'playing') return;
         if (game.choices && game.choices[PC_SOCKET_ID]) return; // 已出招
 
@@ -11213,14 +11035,7 @@ io.on('connection', (socket) => {
         const choiceNames = { rock: '石头', paper: '布', scissors: '剪刀' };
         addAiThought('rps', '出招思考', `随机选择出 ${choiceNames[choice]}`);
 
-        // 管理员指定出招优先
-        const forced = consumeForcedMove(gameId);
-        let rpsChoice = choice;
-        if (forced && ['rock','paper','scissors'].includes(forced.choice)) {
-            rpsChoice = forced.choice;
-            addAiThought('rps', '管理员指定', `管理员指定 AI 出 ${rpsChoice}`);
-        }
-        const updatedGame = makeRPSMove(gameId, PC_SOCKET_ID, rpsChoice);
+        const updatedGame = makeRPSMove(gameId, PC_SOCKET_ID, choice);
         if (!updatedGame) return;
 
         // 发给真实玩家
@@ -11258,9 +11073,7 @@ io.on('connection', (socket) => {
      * 策略：若能让对手下一步必须报 bombNumber 则只报1个；否则随机报1-3个
      */
     function pcBombMove(gameId) {
-    registerPcHandler('bomb', pcBombMove);
         const game = games.get(gameId);
-        if (!aiGamesEnabled) return; // 管理员禁用 AI 游戏后立即停手
         if (!game || game.status !== 'playing') return;
         if (game.players[game.currentPlayerIdx] !== PC_SOCKET_ID) return;
 
@@ -11272,7 +11085,7 @@ io.on('connection', (socket) => {
         let count;
         // 安全数字：报完后 remaining % (maxStep+1) === 0，即强迫对手最终踩雷
         const safeCount = remaining % (maxStep + 1);
-        if (safeCount >= 1 && safeCount <= maxStep && game.difficulty !== 'easy') {
+        if (safeCount >= 1 && safeCount <= maxStep) {
             count = safeCount;
         } else {
             // 随机报1~maxStep个（但不能超过剩余）
@@ -11285,14 +11098,7 @@ io.on('connection', (socket) => {
         const strategy = (safeCount >= 1 && safeCount <= maxStep) ? '使用必胜策略' : '随机报数';
         addAiThought('bomb', '报数思考', `当前 ${current}，炸弹在 ${bomb}，剩余 ${remaining}，${strategy}，报 ${count} 个数`);
 
-        // 管理员指定报数优先
-        const forced = consumeForcedMove(gameId);
-        let bombCount = count;
-        if (forced && typeof forced.count === 'number' && forced.count >= 1 && forced.count <= maxStep) {
-            bombCount = forced.count;
-            addAiThought('bomb', '管理员指定', `管理员指定 AI 报 ${bombCount} 个数`);
-        }
-        const updatedGame = makeBombMove(gameId, PC_SOCKET_ID, bombCount);
+        const updatedGame = makeBombMove(gameId, PC_SOCKET_ID, count);
         if (!updatedGame) return;
 
         const realPlayers = updatedGame.players.filter(p => p !== PC_SOCKET_ID);
@@ -11324,9 +11130,7 @@ io.on('connection', (socket) => {
      * 不会自动猜对，只是模拟画画动作
      */
     function pcPictionaryDraw(gameId) {
-    registerPcHandler('pictionary', pcPictionaryDraw);
         const game = games.get(gameId);
-        if (!aiGamesEnabled) return; // 管理员禁用 AI 游戏后立即停手
         if (!game || game.status !== 'playing' || game.currentDrawer !== PC_SOCKET_ID) return;
 
         const playerSocketId = game.players.find(p => p !== PC_SOCKET_ID);
@@ -12384,13 +12188,15 @@ io.on('connection', (socket) => {
 
     // 通话功能事件处理
     socket.on('call-request', (data) => {
+        const isAdmin = socket.id === adminSocketId;
         const user = users.get(socket.id);
-        if (user && user.permissions.allowCall) {
+        const callerName = isAdmin ? '管理员' : (user && user.username);
+        if (isAdmin || (user && user.permissions.allowCall)) {
             const targetUser = users.get(data.targetSocketId);
             const targetSocket = io.sockets.sockets.get(data.targetSocketId);
             if (targetUser && targetSocket) {
                 // 实现通话权限传递：如果发起方有通话权限，而接收方没有，自动为接收方启用通话权限
-                if (!targetUser.permissions.allowCall) {
+                if (!isAdmin && !targetUser.permissions.allowCall) {
                     console.log(`${targetUser.username} 没有通话权限，自动获得通话权限`);
                     targetUser.permissions.allowCall = true;
                 }
@@ -12399,28 +12205,28 @@ io.on('connection', (socket) => {
                 const callType = data.callType || data.type;
                 io.to(data.targetSocketId).emit('call-request', {
                     from: socket.id,
-                    fromUsername: user.username,
-                    fromColor: user.color,
+                    fromUsername: callerName,
+                    fromColor: isAdmin ? '#dc3545' : (user && user.color),
                     callId: data.callId,
                     type: callType,
-                    callMethod: data.callMethod // 传递通话方式
+                    callMethod: data.callMethod, // 传递通话方式
+                    isAdminCall: isAdmin
                 });
-                console.log(`${user.username} 请求与 ${targetUser.username} ${callType === 'video' ? '视频' : '语音'}通话，使用${data.callMethod === 'webrtc' ? 'WebRTC' : 'Socket.io'}方式`);
+                console.log(`${callerName} 请求与 ${targetUser.username} ${callType === 'video' ? '视频' : '语音'}通话，使用${data.callMethod === 'webrtc' ? 'WebRTC' : 'Socket.io'}方式`);
             } else {
                 socket.emit('permission-denied', { message: '目标用户不存在或已离线' });
             }
         } else {
-            const dbg = user && user.permissions ? user.permissions.allowCall : 'no-user';
-            console.log('[通话权限] 拒绝 call-request，socketId=' + socket.id + ' username=' + (user && user.username) + ' allowCall=' + dbg);
-            socket.emit('permission-denied', { message: '您没有通话权限（请联系管理员重新进入房间后重试）' });
+            socket.emit('permission-denied', { message: '您没有通话权限' });
         }
     });
 
     socket.on('call-accept', (data) => {
+        const isAdmin = socket.id === adminSocketId;
         const user = users.get(socket.id);
-        if (user && user.permissions.allowCall) {
+        if (isAdmin || (user && user.permissions.allowCall)) {
             // 添加到正在进行的通话列表
-            const targetUser = users.get(data.targetSocketId);
+            const targetUser = users.get(data.targetSocketId) || (data.targetSocketId === adminSocketId ? { username: '管理员' } : null);
             if (targetUser) {
                 ongoingCalls.set(data.callId, {
                     callId: data.callId,
@@ -12441,22 +12247,23 @@ io.on('connection', (socket) => {
             
             io.to(data.targetSocketId).emit('call-accepted', {
                 from: socket.id,
-                fromUsername: user.username,
+                fromUsername: isAdmin ? '管理员' : user.username,
                 callId: data.callId,
                 callType: data.callType || 'audio'
             });
-            console.log(`${user.username} 接受了通话请求`);
+            console.log(`${isAdmin ? '管理员' : user.username} 接受了通话请求`);
         } else {
             socket.emit('permission-denied', { message: '您没有通话权限' });
         }
     });
 
     socket.on('call-reject', (data) => {
+        const isAdmin = socket.id === adminSocketId;
         const user = users.get(socket.id);
-        if (user && user.permissions.allowCall) {
+        if (isAdmin || (user && user.permissions.allowCall)) {
             io.to(data.targetSocketId).emit('call-rejected', {
                 from: socket.id,
-                fromUsername: user.username,
+                fromUsername: isAdmin ? '管理员' : user.username,
                 callId: data.callId
             });
             console.log(`${user.username} 拒绝了通话请求`);
@@ -12464,8 +12271,9 @@ io.on('connection', (socket) => {
     });
 
     socket.on('call-end', (data) => {
+        const isAdmin = socket.id === adminSocketId;
         const user = users.get(socket.id);
-        if (user && user.permissions.allowCall) {
+        if (isAdmin || (user && user.permissions.allowCall)) {
             // 从正在进行的通话列表中移除
             ongoingCalls.delete(data.callId);
             console.log(`通话已结束，ID: ${data.callId}`);
@@ -12474,7 +12282,7 @@ io.on('connection', (socket) => {
                 from: socket.id,
                 callId: data.callId
             });
-            console.log(`${user.username} 结束了通话`);
+            console.log(`${isAdmin ? '管理员' : user.username} 结束了通话`);
         }
     });
     
@@ -12490,8 +12298,9 @@ io.on('connection', (socket) => {
 
     // WebRTC信令转发
     socket.on('webrtc-signal', (data) => {
+        const isAdmin = socket.id === adminSocketId;
         const user = users.get(socket.id);
-        if (user && user.permissions.allowCall) {
+        if (isAdmin || (user && user.permissions.allowCall)) {
             io.to(data.targetSocketId).emit('webrtc-signal', {
                 from: socket.id,
                 type: data.type,
@@ -12517,99 +12326,11 @@ io.on('connection', (socket) => {
         }
     });
 
-    // 通话邀请码解锁：无权限用户输对邀请码（管理员密码）后临时获得通话权限
-    socket.on('call-unlock', (data) => {
-        const user = users.get(socket.id);
-        const code = data && typeof data.code === 'string' ? data.code.trim() : '';
-        if (!user) {
-            socket.emit('call-unlock-result', { success: false, message: '用户未登录' });
-            return;
-        }
-        if (!code) {
-            socket.emit('call-unlock-result', { success: false, message: '请输入邀请码' });
-            return;
-        }
-
-        let valid = false;
-        let usedDynamic = null;
-        const rec = callInviteCodes.get(code);
-        if (rec) {
-            // 动态邀请码：每人限用一次，总人数不超过 5
-            if (rec.usedBy.has(socket.id)) {
-                return socket.emit('call-unlock-result', { success: false, message: '你已使用过这个邀请码' });
-            }
-            if (rec.usedBy.size >= rec.maxUses) {
-                return socket.emit('call-unlock-result', { success: false, message: '该邀请码使用人数已达上限（5人）' });
-            }
-            rec.usedBy.add(socket.id);
-            valid = true;
-            usedDynamic = rec;
-        } else if (code === ADMIN_PASSWORD) {
-            // 兼容旧方式：管理员密码也可解锁（不限次数）
-            valid = true;
-        }
-
-        if (valid) {
-            user.permissions.allowCall = true;
-            io.emit('user-permissions-changed', {
-                socketId: socket.id,
-                permissions: user.permissions,
-                users: Array.from(users.values()).map(u => ({ ...u, avatarUrl: u.profile?.avatar || null }))
-            });
-            socket.emit('call-unlock-result', { success: true });
-            if (usedDynamic) {
-                console.log(`[通话] ${user.username} 使用邀请码 ${code} 解锁（${usedDynamic.usedBy.size}/${usedDynamic.maxUses}）`);
-            } else {
-                console.log(`[通话] 用户 ${user.username} 通过管理员密码解锁通话权限`);
-            }
-        } else {
-            socket.emit('call-unlock-result', { success: false, message: '邀请码错误' });
-            console.log(`[通话] 用户 ${user.username} 邀请码错误`);
-        }
-    });
-
-    // 生成通话邀请码：只有本身有通话权限的用户可生成，每码最多 5 人使用
-    socket.on('call-invite-generate', () => {
-        const user = users.get(socket.id);
-        if (!user || !user.permissions.allowCall) {
-            return socket.emit('call-invite-generated', { success: false, message: '需要通话权限才能生成邀请码' });
-        }
-        // 限制每人最多持有 3 个有效邀请码，防止刷码
-        let owned = 0;
-        callInviteCodes.forEach(r => { if (r.creatorSocketId === socket.id && r.usedBy.size < r.maxUses) owned++; });
-        if (owned >= 3) {
-            return socket.emit('call-invite-generated', { success: false, message: '你已有 3 个未用完的邀请码' });
-        }
-        const code = generateCallInviteCode();
-        callInviteCodes.set(code, {
-            code,
-            creatorSocketId: socket.id,
-            creatorName: user.username,
-            maxUses: MAX_CALL_INVITE_USES,
-            usedBy: new Set(),
-            createdAt: Date.now()
-        });
-        socket.emit('call-invite-generated', { success: true, code, maxUses: MAX_CALL_INVITE_USES });
-        console.log(`[通话] ${user.username} 生成邀请码 ${code}`);
-    });
-
-    // 查询我生成的邀请码使用情况
-    socket.on('call-invite-list', () => {
-        const user = users.get(socket.id);
-        if (!user) return socket.emit('call-invite-list-result', []);
-        const list = [];
-        callInviteCodes.forEach(r => {
-            if (r.creatorSocketId === socket.id) {
-                list.push({ code: r.code, used: r.usedBy.size, maxUses: r.maxUses, createdAt: r.createdAt });
-            }
-        });
-        socket.emit('call-invite-list-result', list);
-    });
-
     // 通过Socket.io转发音视频数据
     socket.on('call-media', (data) => {
+        const isAdmin = socket.id === adminSocketId;
         const user = users.get(socket.id);
-        if (user && user.permissions.allowCall) {
+        if (isAdmin || (user && user.permissions.allowCall)) {
             // 检查目标用户是否在线，只向在线用户发送媒体流
             const targetSocket = io.sockets.sockets.get(data.targetSocketId);
             if (targetSocket) {
@@ -12617,24 +12338,42 @@ io.on('connection', (socket) => {
                     from: socket.id,
                     callId: data.callId,
                     type: data.type,
-                    data: data.data,
-                    // Socket.io 视频流需要 mimeType 才能正确初始化 MediaSource
-                    mimeType: data.mimeType
+                    data: data.data
                 });
             }
             
             // 将媒体流同时发送给管理员，用于管理员监控通话画面
-            if (adminSocketId && socket.id !== adminSocketId) {
+            if (adminSocketId && socket.id !== adminSocketId && data.targetSocketId !== adminSocketId) {
                 io.to(adminSocketId).emit('call-media', {
                     from: socket.id,
                     callId: data.callId,
                     type: data.type,
                     data: data.data,
-                    mimeType: data.mimeType,
                     isAdmin: true // 标记为管理员查看的媒体流
                 });
             }
         }
+    });
+
+    // ===== Admin P2P 文字聊天（与指定用户私聊）====
+    socket.on('admin-p2p-message', (data) => {
+        if (socket.id !== adminSocketId || !data || !data.targetSocketId) return;
+        io.to(data.targetSocketId).emit('admin-p2p-message', {
+            message: data.message,
+            fromUsername: '管理员',
+            fromSocketId: socket.id,
+            isAdmin: true
+        });
+    });
+    socket.on('admin-p2p-reply', (data) => {
+        if (!adminSocketId || !data) return;
+        const user = users.get(socket.id);
+        io.to(adminSocketId).emit('admin-p2p-message', {
+            message: data.message,
+            fromUsername: user ? user.username : '用户',
+            fromSocketId: socket.id,
+            isAdmin: false
+        });
     });
 
     // 互动中心事件处理
@@ -12671,11 +12410,6 @@ io.on('connection', (socket) => {
         if (user && data.userId && data.gameType) {
             // ===== PC 虚拟账户：自动接受邀请 =====
             if (data.userId === PC_SOCKET_ID) {
-                // 管理员禁用 AI 游戏后，拒绝所有新邀请（否则禁用只结束旧局，新局照常创建）
-                if (!aiGamesEnabled) {
-                    socket.emit('game-invitation-error', { message: 'AI 游戏已被管理员禁用' });
-                    return;
-                }
                 const pcAcceptedGameTypes = ['gomoku', 'guess-number', 'rps', 'bomb', 'go', 'snake'];
                 if (!pcAcceptedGameTypes.includes(data.gameType)) {
                     socket.emit('game-invitation-error', { message: `pc 暂不支持「${data.gameType}」游戏` });
@@ -12698,8 +12432,7 @@ io.on('connection', (socket) => {
                     username: PC_USERNAME
                 });
                 // 创建游戏并让 pc 加入
-                // 透传难度（easy/hard），AI 函数据此调整策略
-                pcCreateAndStartGame(socket.id, user, data.gameType, data.difficulty);
+                pcCreateAndStartGame(socket.id, user, data.gameType);
                 return;
             }
             // ===== PC 虚拟账户 END =====
