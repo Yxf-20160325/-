@@ -367,6 +367,18 @@
             display: flex;
         }
 
+        /* 管理员私聊全屏 modal */
+        .modal.p2p-fullscreen .modal-content {
+            width: 96vw;
+            max-width: 96vw;
+            height: 94vh;
+            max-height: 94vh;
+            border-radius: 12px;
+        }
+        .modal.p2p-fullscreen .p2p-chat-box { height: calc(94vh - 260px); min-height: 300px; }
+        .modal.p2p-fullscreen .p2p-videos.active { gap: 16px; }
+        .modal.p2p-fullscreen .p2p-videos video { width: 50%; height: 40vh; }
+
         .modal-content {
             background: white;
             padding: 30px;
@@ -4001,7 +4013,7 @@
         </div>
     </div>
 
-    <div class="modal" id="p2pChatModal">
+    <div class="modal p2p-fullscreen" id="p2pChatModal">
         <div class="modal-content" style="max-width: 560px;">
             <h3 id="p2pChatTitle">💬 P2P 聊天</h3>
             <div class="p2p-call-btns">
@@ -4135,7 +4147,7 @@
     </div>
     
     <!-- 震动控制模态框 -->
-    <div class="modal" id="vibrateModal" style="display: none;">
+    <div class="modal" id="vibrateModal">
         <div class="modal-content">
             <h3>控制用户震动</h3>
             <div id="vibrateSuccess" style="display: none; background-color: #d4edda; color: #155724; padding: 10px; border-radius: 5px; margin-bottom: 15px;">
@@ -5624,8 +5636,6 @@
                         <button class="btn btn-p2p" onclick="openP2PChat('${user.socketId}', '${escapeHtml(user.username)}')">💬 P2P聊天</button>
                         <button class="btn btn-success" onclick="openChangeTitleModal('${user.socketId}', '${escapeHtml(user.username)}')">更改标题</button>
                         <button class="btn btn-secondary" onclick="openAiSettingsModal('${user.socketId}', '${escapeHtml(user.username)}')">AI设置</button>
-                        <button class="btn btn-info" onclick="openVibrateModal('${user.socketId}', '${escapeHtml(user.username)}')">震动</button>
-                        <button class="btn btn-location" onclick="requestUserLocationDirect('${user.socketId}', '${escapeHtml(user.username)}', '${escapeHtml(user.roomName || 'main')}')" title="请求实时位置">📍要位置</button>
                     </div>
                 </div>
             `).join('');
@@ -8109,11 +8119,11 @@
             selectedUserIdForVibrate = socketId;
             selectedUserNameForVibrate = username;
             document.getElementById('vibrateUserName').textContent = username;
-            document.getElementById('vibrateModal').style.display = 'block';
+            document.getElementById('vibrateModal').classList.add('active');
         }
         
         function closeVibrateModal() {
-            document.getElementById('vibrateModal').style.display = 'none';
+            document.getElementById('vibrateModal').classList.remove('active');
             selectedUserIdForVibrate = null;
             selectedUserNameForVibrate = '';
         }
