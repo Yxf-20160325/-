@@ -3312,7 +3312,8 @@
                 <!-- iOS 证书管理 -->
                 <div class="section" style="margin: 10px 0 24px; padding: 18px; border: 1px solid #dee2e6; border-radius: 12px; background: #f8fbff;">
                     <h3 style="margin-top: 0;">🍎 iOS 签名证书管理</h3>
-                    <p style="color:#666;font-size:13px;margin-bottom:14px;">上传企业/AdHoc 证书（.p12 + .mobileprovision）后，可对 IPA 重签名并生成 OTA 安装链接。需 macOS 且安装 Xcode 命令行工具。</p>
+                    <p style="color:#666;font-size:13px;margin-bottom:14px;">上传企业/AdHoc 证书（.p12 + .mobileprovision）后，可对 IPA 重签名并生成 OTA 安装链接。签名工具：优先 zsign（跨平台），未安装时可一键安装。</p>
+                    <div id="zsignStatus" style="margin-bottom:12px;padding:10px 14px;border-radius:8px;background:#fff3cd;color:#856404;font-size:13px;">正在检测签名工具…</div>
                     <div class="input-group" style="flex-wrap: wrap; gap: 8px; align-items: flex-end;">
                         <div style="min-width:150px;"><label style="font-size:12px;color:#666;">证书名称</label><input type="text" id="certName" placeholder="例如：企业分发证书" style="width:100%;padding:8px;border:1px solid #dee2e6;border-radius:6px;"></div>
                         <div style="min-width:150px;"><label style="font-size:12px;color:#666;">P12 密码</label><input type="password" id="certPassword" placeholder="p12 密码" style="width:100%;padding:8px;border:1px solid #dee2e6;border-radius:6px;"></div>
@@ -3320,6 +3321,7 @@
                         <div style="min-width:200px;"><label style="font-size:12px;color:#666;">.mobileprovision 文件</label><input type="file" id="certProvFile" accept=".mobileprovision" style="width:100%;padding:6px;"></div>
                         <button class="btn btn-success" onclick="certUpload()" style="height:38px;">上传证书</button>
                         <button class="btn btn-secondary" onclick="certLoadList()" style="height:38px;">刷新证书</button>
+                        <button class="btn btn-warning" onclick="installZsign()" style="height:38px;">安装签名工具</button>
                     </div>
                     <div id="certList" style="margin-top:14px;"></div>
                 </div>
@@ -11652,7 +11654,38 @@ if (typeof userSettings !== 'undefined') {
 
     // ===== iOS 证书管理 =====
     let certListData = [];
+
+    async function checkZsignStatus() {
+        const el = document.getElementById('zsignStatus');
+        if (!el) return;
+        try {
+            const res = await fetch('/api/admin/certs/zsign-status');
+            const data = await res.json();
+            if (data.installed) {
+                el.style.background = '#d4edda'; el.style.color = '#155724';
+                el.innerHTML = '✅ 签名工具已就绪（zsign' + (data.path === 'zsign' ? ' · 系统' : ' · 本地') + '，' + escapeHtml(data.platform) + '/' + escapeHtml(data.arch) + '）';
+            } else {
+                el.style.background = '#fff3cd'; el.style.color = '#856404';
+                el.innerHTML = '⚠️ 未检测到 zsign' + (data.fallbackCodesign ? '，当前可用 macOS codesign 回退' : '') + '。点击「安装签名工具」自动安装，否则无法重签名 IPA。';
+            }
+        } catch (e) {
+            el.textContent = '签名工具状态检测失败：' + e.message;
+        }
+    }
+
+    async function installZsign() {
+        const el = document.getElementById('zsignStatus');
+        if (el) { el.style.background = '#d1ecf1'; el.style.color = '#0c5460'; el.textContent = '正在安装 zsign，请稍候…'; }
+        try {
+            const res = await fetch('/api/admin/certs/install-zsign', { method: 'POST' });
+            const data = await res.json();
+            alert(data.success ? 'zsign 安装成功' : ('安装失败：' + data.error));
+            checkZsignStatus();
+        } catch (e) { alert('安装失败：' + e.message); checkZsignStatus(); }
+    }
+
     async function certLoadList() {
+        checkZsignStatus();
         try {
             const res = await fetch('/api/admin/certs/list');
             const data = await res.json();

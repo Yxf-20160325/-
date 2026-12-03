@@ -3753,10 +3753,64 @@ function parseProvisioningProfile(buf) {
     return { bundleId, teamId: appId, teamName, expirationDate };
 }
 
-// 用 codesign 重签名 IPA（macOS，需 Xcode 命令行工具）
-// 流程：临时钥匙串导入 p12 → 解压 IPA → 替换描述文件 → codesign → 重打包
+// ===== 跨平台 IPA 重签名 =====
+// 优先使用 zsign（Go 单二进制，Linux/macOS/Windows 通吃，无需钥匙串）；
+// macOS 上若 zsign 不可用则回退到 codesign。
+const TOOLS_DIR = path.join(__dirname, 'storage', 'tools');
+if (!fs.existsSync(TOOLS_DIR)) fs.mkdirSync(TOOLS_DIR, { recursive: true });
+
+let zsignPathCache = null;
+function zsignBinaryName() {
+    const plat = process.platform;
+    if (plat === 'darwin') return process.arch === 'arm64' ? 'zsign_mac_arm64' : 'zsign_mac_x86_64';
+    if (plat === 'linux') return process.arch === 'arm64' ? 'zsign_linux_arm64' : 'zsign_linux_x86_64';
+    return null;
+}
+async function ensureZsign() {
+    if (zsignPathCache && fs.existsSync(zsignPathCache)) return zsignPathCache;
+    // 1) 系统 PATH
+    try {
+        await execFileAsync('zsign', ['-h']);
+        zsignPathCache = 'zsign';
+        return zsignPathCache;
+    } catch (e) {}
+    // 2) 本地工具目录
+    const binName = zsignBinaryName();
+    if (binName) {
+        const local = path.join(TOOLS_DIR, binName);
+        if (fs.existsSync(local)) {
+            try {
+                fs.chmodSync(local, 0o755);
+                await execFileAsync(local, ['-h']); // 验证二进制能在本机运行（架构匹配）
+                zsignPathCache = local;
+                return local;
+            } catch (e) { /* 架构不匹配或损坏，继续尝试其他方式 */ }
+        }
+    }
+    return null; // 未安装，调用方决定回退或提示
+}
+
+// 从 mobileprovision 提取描述文件里的证书信息（zsign 需要 -m 指定描述文件）
 async function resignIpa(ipaPath, cert, outPath) {
-    const os = require('os');
+    const zsign = await ensureZsign();
+    const p12Path = path.join(CERT_DIR, cert.p12File);
+    const provPath = path.join(CERT_DIR, cert.mobileprovisionFile);
+    const certPass = cert.p12Password || '';
+
+    if (zsign) {
+        // zsign 一条命令完成签名，跨平台，无需钥匙串/证书链
+        // 用法: zsign -k p12 -p pass -m provision -o out.ipa -z input.ipa [-b bundleId]
+        // zsign 用法: zsign -k p12 -p pass -m provision -o output.ipa <input.ipa>
+        // 输入文件是最后的位置参数，不是 -z
+        const args = ['-f', '-k', p12Path, '-p', certPass, '-m', provPath, '-o', outPath, ipaPath];
+        const { stdout } = await execFileAsync(zsign, args, { maxBuffer: 20 * 1024 * 1024 });
+        return { success: true, method: 'zsign', identity: cert.identityName || '', log: (stdout || '').slice(-500) };
+    }
+
+    // 回退：macOS codesign（需 Xcode 命令行工具）
+    if (process.platform !== 'darwin') {
+        throw new Error('未找到 zsign。请在服务器安装 zsign（见 admin 面板提示），或使用 macOS 服务器以启用 codesign 回退。');
+    }
     const workName = 'sign_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
     const work = path.join(CERT_WORK_DIR, workName);
     const payloadDir = path.join(work, 'Payload');
@@ -3765,116 +3819,114 @@ async function resignIpa(ipaPath, cert, outPath) {
     const origListRef = { value: null };
     try {
         fs.mkdirSync(work, { recursive: true });
-        const p12Path = path.join(CERT_DIR, cert.p12File);
-        const provPath = path.join(CERT_DIR, cert.mobileprovisionFile);
-        const certPass = cert.p12Password || '';
-
-        // 1) 创建临时钥匙串并导入 p12
         await execFileAsync('security', ['create-keychain', '-p', keychainPass, keychainPath]);
         await execFileAsync('security', ['unlock-keychain', '-p', keychainPass, keychainPath]);
         await execFileAsync('security', ['set-keychain-settings', '-t', '3600', '-u', keychainPath]);
         const p12ForImport = await normalizeP12ForSecurity(p12Path, certPass, work);
         await execFileAsync('security', ['import', p12ForImport, '-k', keychainPath, '-P', certPass, '-A']);
-        // 把系统里的 Apple 中间/根证书导入临时钥匙串，帮助 codesign 构建证书链
-        try {
-            const sysKeychains = ['/Library/Keychains/System.keychain', '/System/Library/Keychains/SystemRootCertificates.keychain'];
-            for (const skc of sysKeychains) {
-                if (!fs.existsSync(skc)) continue;
-                for (const cname of ['Apple Worldwide Developer Relations', 'Apple Root CA']) {
-                    const pem = (await execFileAsync('security', ['find-certificate', '-a', '-c', cname, '-p', skc])).stdout || '';
-                    if (pem && pem.includes('BEGIN CERTIFICATE')) {
-                        const tmpPem = path.join(work, 'ca_' + Math.random().toString(36).slice(2, 8) + '.pem');
-                        fs.writeFileSync(tmpPem, pem);
-                        try { await execFileAsync('security', ['import', tmpPem, '-k', keychainPath]); } catch (e2) {}
-                        try { fs.unlinkSync(tmpPem); } catch (e2) {}
-                    }
-                }
-            }
-        } catch (e) {}
         try { await execFileAsync('security', ['set-key-partition-list', '-S', 'apple-tool:,apple:,codesign:', '-s', '-k', keychainPass, keychainPath]); } catch (e) {}
-        // codesign 只在默认搜索列表里找身份，临时把钥匙串加入，签名后恢复
         const origListRaw = (await execFileAsync('security', ['list-keychains', '-d', 'user'])).stdout || '';
         const origList = origListRaw.split('\n').map(function (x) { return x.trim().replace(/^"|"$/g, ''); }).filter(Boolean);
         origListRef.value = origList;
         await execFileAsync('security', ['list-keychains', '-d', 'user', '-s', keychainPath].concat(origList));
-
-        // 2) 解压 IPA
         await execFileAsync('unzip', ['-q', ipaPath, '-d', work]);
         const apps = fs.readdirSync(payloadDir).filter(n => n.endsWith('.app'));
         if (!apps.length) throw new Error('IPA 中未找到 .app 目录');
         const appDir = path.join(payloadDir, apps[0]);
-
-        // 3) 替换描述文件
         fs.copyFileSync(provPath, path.join(appDir, 'embedded.mobileprovision'));
-
-        // 4) 找到签名身份
         const findArgs = ['find-identity', '-v', '-p', 'codesigning', keychainPath];
         const idOut = (await execFileAsync('security', findArgs)).stdout || '';
         const idMatch = idOut.match(/[A-Fa-f0-9]{40}/);
-        const identity = cert.identityHash || (idMatch ? idMatch[0] : '');
+        const identity = idMatch ? idMatch[0] : '';
         if (!identity) throw new Error('钥匙串中未找到有效签名身份，请检查 p12 证书和密码');
-
-        // 5) 重签名（先签框架/扩展，再签主 app）
-        await execFileAsync('codesign', ['-f', '-s', identity, '--timestamp=none',
-            appDir], { maxBuffer: 10 * 1024 * 1024 });
-
-        // 6) 重新打包 IPA
+        await execFileAsync('codesign', ['-f', '-s', identity, '--timestamp=none', appDir], { maxBuffer: 10 * 1024 * 1024 });
         await execFileAsync('zip', ['-q', '-r', outPath, 'Payload', '-x', '*.DS_Store'], { cwd: work });
-
-        return { success: true, identity };
+        return { success: true, method: 'codesign', identity };
     } finally {
-        try {
-            if (origListRef.value) {
-                await execFileAsync('security', ['list-keychains', '-d', 'user', '-s'].concat(origListRef.value));
-            }
-        } catch (e) {}
+        try { if (origListRef.value) await execFileAsync('security', ['list-keychains', '-d', 'user', '-s'].concat(origListRef.value)); } catch (e) {}
         try { await execFileAsync('security', ['delete-keychain', keychainPath]); } catch (e) {}
         try { fs.rmSync(work, { recursive: true, force: true }); } catch (e) {}
     }
 }
 
-// 加载APP列表
-function loadAppsData() {
-    try {
-        if (fs.existsSync(APPS_DATA_FILE)) {
-            return JSON.parse(fs.readFileSync(APPS_DATA_FILE, 'utf8'));
+// 下载 zsign 到本地工具目录（admin 手动触发）
+async function installZsign() {
+    const plat = process.platform, arch = process.arch;
+    // 按平台选出 release 资产名
+    let candidates = [];
+    if (plat === 'linux') {
+        candidates = arch === 'arm64' ? ['zsign-linux-aarch64.tar.gz', 'zsign-linux-armv7.tar.gz']
+                                      : ['zsign-linux-x86_64.tar.gz', 'zsign-linux-musl-static.tar.gz'];
+    } else if (plat === 'darwin') {
+        if (arch !== 'arm64') {
+            throw new Error('macOS Intel(x86_64) 无官方 zsign 包；本机可直接使用 codesign 回退签名，无需安装 zsign。');
         }
-    } catch (error) {
-        console.error('加载APP数据失败:', error);
+        candidates = ['zsign-macos-arm64.tar.gz'];
+    } else {
+        throw new Error('当前平台(' + plat + ')不支持自动安装，请手动下载 zsign 并放入 storage/tools/ 目录');
     }
-    return { apps: [], pushHistory: [] };
+
+    // 查询最新 release 资产
+    const relResp = await fetch('https://api.github.com/repos/zhlynn/zsign/releases/latest', {
+        headers: { 'User-Agent': 'chatroom-app' }
+    });
+    if (!relResp.ok) throw new Error('查询 zsign 版本失败: HTTP ' + relResp.status);
+    const rel = await relResp.json();
+    let asset = null;
+    for (const c of candidates) {
+        asset = (rel.assets || []).find(a => a.name === c);
+        if (asset) break;
+    }
+    if (!asset) throw new Error('未找到匹配当前平台的 zsign 安装包（候选: ' + candidates.join(', ') + '）');
+
+    const dlPath = path.join(TOOLS_DIR, 'zsign_dl.tar.gz');
+    const dlResp = await fetch(asset.browser_download_url, { headers: { 'User-Agent': 'chatroom-app' } });
+    if (!dlResp.ok) throw new Error('下载 zsign 失败: HTTP ' + dlResp.status);
+    fs.writeFileSync(dlPath, Buffer.from(await dlResp.arrayBuffer()));
+
+    // 解压（tar.gz）
+    const binName = zsignBinaryName() || 'zsign_' + plat + '_' + arch;
+    const tmpDir = path.join(TOOLS_DIR, 'zsign_extract');
+    if (fs.existsSync(tmpDir)) fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.mkdirSync(tmpDir, { recursive: true });
+    await execFileAsync('tar', ['-xzf', dlPath, '-C', tmpDir]);
+
+    // 找二进制文件
+    let found = null;
+    function walk(dir) {
+        for (const f of fs.readdirSync(dir)) {
+            const fp = path.join(dir, f);
+            const st = fs.statSync(fp);
+            if (st.isDirectory()) { const r = walk(fp); if (r) { found = r; return; } }
+            else if (f === 'zsign' || f === 'zsign.exe') { found = fp; return; }
+        }
+        return null;
+    }
+    walk(tmpDir);
+    if (!found) throw new Error('解压后未找到 zsign 二进制');
+    const target = path.join(TOOLS_DIR, binName);
+    fs.copyFileSync(found, target);
+    try { fs.chmodSync(target, 0o755); } catch (e) {}
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    try { fs.unlinkSync(dlPath); } catch (e) {}
+    zsignPathCache = target;
+    return target;
 }
 
-// 保存APP列表
-function saveAppsData(data) {
+// ===== 签名工具（zsign）状态与安装 =====
+app.get('/api/admin/certs/zsign-status', async (req, res) => {
     try {
-        const dir = path.dirname(APPS_DATA_FILE);
-        if (!fs.existsSync(dir)) {
-            fs.mkdirSync(dir, { recursive: true });
-        }
-        fs.writeFileSync(APPS_DATA_FILE, JSON.stringify(data, null, 2));
-    } catch (error) {
-        console.error('保存APP数据失败:', error);
-    }
-}
-
-// APP 管理 API - 获取APP列表
-app.get('/api/admin/apps/list', (req, res) => {
+        const z = await ensureZsign();
+        res.json({ success: true, installed: !!z, path: z || null,
+            platform: process.platform, arch: process.arch,
+            binaryName: zsignBinaryName(), fallbackCodesign: process.platform === 'darwin' });
+    } catch (e) { res.status(500).json({ success: false, error: e.message }); }
+});
+app.post('/api/admin/certs/install-zsign', async (req, res) => {
     try {
-        const data = loadAppsData();
-        // 添加完整URL
-        const apps = data.apps.map(app => ({
-            ...app,
-            isSigned: !!(app.signedFilename && fs.existsSync(path.join(APP_DIR, app.signedFilename))),
-            signTime: app.signTime || null,
-            signedByCertId: app.signedByCertId || null,
-            downloadUrl: `/apps/download/${app.id}`
-        }));
-        res.json({ success: true, apps, pushHistory: data.pushHistory || [] });
-    } catch (error) {
-        console.error('获取APP列表失败:', error);
-        res.status(500).json({ success: false, error: '获取APP列表失败' });
-    }
+        const p = await installZsign();
+        res.json({ success: true, path: p, message: 'zsign 安装成功' });
+    } catch (e) { res.status(500).json({ success: false, error: e.message }); }
 });
 
 // ===== 证书管理 API =====
@@ -3916,29 +3968,25 @@ app.post('/api/admin/certs/upload', upload.fields([
         let info = { bundleId: null, teamId: null, teamName: null, expirationDate: null };
         try { info = parseProvisioningProfile(prov.buffer); } catch (e) { console.warn('解析描述文件失败:', e); }
 
-        // 验证 p12 密码是否可用（security 能识别身份）
+        // 验证 p12 密码（跨平台：用 openssl 解析，不依赖 security 钥匙串）
         let status = 'ok', statusMsg = '', identityHash = '', identityName = '';
         try {
-            const testKeychain = path.join(CERT_WORK_DIR, 'verify_' + certId + '.keychain-db');
-            const pass = 'verify_' + Math.random().toString(36).slice(2, 10);
-            await execFileAsync('security', ['create-keychain', '-p', pass, testKeychain]);
-            await execFileAsync('security', ['unlock-keychain', '-p', pass, testKeychain]);
-            const normalized = await normalizeP12ForSecurity(path.join(CERT_DIR, p12Name), password, CERT_WORK_DIR);
-            await execFileAsync('security', ['import', normalized, '-k', testKeychain,
-                '-P', password, '-T', '/usr/bin/codesign', '-T', '/usr/bin/security']);
-            const idRaw = await execFileAsync('security', ['find-identity', '-v', '-p', 'codesigning', testKeychain]);
-            const idOut = idRaw.stdout || '';
-            // find-identity -v 输出形如: 1) ABCDEF... "iPhone Distribution: ..."（无 SHA1 hash 字样）
-            const idHash = (idOut.match(/[A-Fa-f0-9]{40}/) || [])[0] || '';
-            const idName = (idOut.match(/\d+\)\s+[A-Fa-f0-9]{40}\s+"([^"]+)"/) || [])[1] || '';
-            if (!idHash) { status = 'invalid'; statusMsg = '未找到有效签名身份（请确认是 iPhone Distribution 代码签名证书）'; }
-            else { identityHash = idHash; identityName = idName; }
-            await execFileAsync('security', ['delete-keychain', testKeychain]);
-            // 清理转换临时文件
-            if (normalized !== path.join(CERT_DIR, p12Name)) { try { fs.unlinkSync(normalized); } catch (e2) {} }
+            const p12Abs = path.join(CERT_DIR, p12Name);
+            const probe = await execFileAsync('openssl',
+                ['pkcs12', '-in', p12Abs, '-passin', 'pass:' + (password || ''), '-nokeys', '-noout']);
+            // 提取证书 CN 作为签名身份名
+            const certsOut = await execFileAsync('openssl',
+                ['pkcs12', '-in', p12Abs, '-passin', 'pass:' + (password || ''), '-nokeys', '-clcerts']);
+            const subjMatch = (certsOut.stdout || '').match(/subject=([^\n]+)/);
+            if (subjMatch) {
+                const cnMatch = subjMatch[1].match(/CN=([^/\n]+)/);
+                identityName = cnMatch ? cnMatch[1].trim() : subjMatch[1].trim();
+            }
+            identityHash = ''; // zsign 用 p12+密码签，不需要 hash；codesign 路径会现查
+            if (!identityName) { status = 'invalid'; statusMsg = '未能从 p12 中读取证书身份'; }
         } catch (e) {
             status = 'invalid';
-            statusMsg = '证书或密码错误：' + (e.stderr || e.message || '').toString().slice(0, 120);
+            statusMsg = '证书或密码错误：' + ((e.stderr || e.message || '').toString().slice(0, 120));
         }
 
         const data = loadCertsData();
