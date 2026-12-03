@@ -1,18 +1,14 @@
-# 本地密钥，绝不提交
-.env
-.env.local
-.env.*.local
-
-# 微信小程序（仅本地保留，不提交到 GitHub）
-pages/
-utils/
-app.js
-app.json
-app.wxss
-project.config.json
-project.private.config.json
-sitemap.json
-
-# 依赖与工具产物
 node_modules/
-.dsh-vision-toolkit/
+uploads/
+storage/
+viruses/
+android/.idea/
+android/build/
+android/app/build/
+ios/App.xcodeproj/
+ios/App.xcworkspace/
+ios/build/
+*.log
+*.ipa
+*副本*
+replay_pid*.log

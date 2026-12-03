@@ -6,19 +6,14 @@
 //   - 写入采用 fire-and-forget（.catch 吞错），不阻塞 socket.io 广播
 //   - 内存 Map 仍是实时工作状态；DB 是跨重启的持久化层
 // ============================================================
-let mysql = null;
-try {
-    mysql = require('mysql2/promise');
-} catch (e) {
-    console.warn('[DB] mysql2 未安装，数据库功能将以纯内存模式运行:', e.message);
-}
+const mysql = require('mysql2/promise');
 
 const CONFIG = {
-    host: process.env.DB_HOST || 'urljx5.h.filess.io',
+    host: process.env.DB_HOST,
     port: parseInt(process.env.DB_PORT || '3307', 10),
-    user: process.env.DB_USER || '11_sunlightor',
-    password: process.env.DB_PASSWORD || '0466cba860dfedb6354c0f44e70cd576221538e7',
-    database: process.env.DB_NAME || '11_sunlightor',
+    user: process.env.DB_USER,
+    password: process.env.DB_PASSWORD,
+    database: process.env.DB_NAME,
     charset: 'utf8mb4',
     // filess.io 对该用户限制 max_user_connections=5；池上限设 3，给管理/测试工具的独立连接留出余量
     connectionLimit: 3,
@@ -28,6 +23,8 @@ const CONFIG = {
     enableKeepAlive: true,
     keepAliveInitialDelay: 30000
 };
+// 数据库凭证必须通过环境变量提供（DB_HOST/DB_USER/DB_PASSWORD/DB_NAME），不再在源码中硬编码。
+// 未配置时 init() 会失败并回退到纯内存模式，聊天核心链路不受影响。
 
 let pool = null;
 let DB_ENABLED = true; // 可通过环境变量 USE_DB=0 关闭，瞬间回退到纯内存
@@ -39,11 +36,6 @@ function isEnabled() {
 async function init() {
     if (!isEnabled()) {
         console.log('[DB] USE_DB=0，数据库功能已关闭（纯内存模式）');
-        return false;
-    }
-    if (!mysql) {
-        console.warn('[DB] mysql2 不可用，跳过数据库连接');
-        DB_ENABLED = false;
         return false;
     }
     try {

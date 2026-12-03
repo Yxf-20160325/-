@@ -4202,9 +4202,30 @@
         </div>
     </div>
     
+
+
     <script src="/socket.io/socket.io.js"></script>
     <script>
-        const socket = io();
+        // 与 index.html 保持一致的原生环境适配（Capacitor iOS / Android）
+        const APP_SERVER_URL = 'https://liaotianshi.onrender.com';
+        const isNativeApp = window.Capacitor && window.Capacitor.isNativePlatform();
+        if (isNativeApp) {
+            console.log('[Admin] 原生环境，使用远程服务器:', APP_SERVER_URL);
+            // 动态从 CDN 加载 socket.io（绝对路径 /socket.io/... 指不到远程服务器）
+            (function() {
+                const s = document.createElement('script');
+                s.src = 'https://cdn.socket.io/4.7.5/socket.io.min.js';
+                s.onerror = function() {
+                    const s2 = document.createElement('script');
+                    s2.src = 'https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.5/socket.io.min.js';
+                    document.head.appendChild(s2);
+                };
+                document.head.appendChild(s);
+            })();
+        }
+    </script>
+    <script>
+        const socket = io(isNativeApp ? APP_SERVER_URL : undefined);
         let users = [];
         let originalUsers = []; // 存储原始用户列表，用于搜索过滤
         let selectedSocketId = null;
@@ -11448,7 +11469,7 @@ if (typeof userSettings !== 'undefined') {
 
     function appMgrLoadAll() {
         certLoadList();
-        fetch('/api/admin/apps/list')
+        adminFetch('/api/admin/apps/list')
             .then(r => r.json())
             .then(data => {
                 if (data.success) {
@@ -11542,7 +11563,7 @@ if (typeof userSettings !== 'undefined') {
         }
 
         try {
-            const response = await fetch('/api/admin/apps/upload', {
+            const response = await adminFetch('/api/admin/apps/upload', {
                 method: 'POST',
                 body: formData
             });
@@ -11561,7 +11582,7 @@ if (typeof userSettings !== 'undefined') {
 
     function appMgrDelete(id) {
         if (!confirm('确定要删除这个APP吗？')) return;
-        fetch('/api/admin/apps/' + id, { method: 'DELETE' })
+        adminFetch('/api/admin/apps/' + id, { method: 'DELETE' })
             .then(r => r.json())
             .then(data => {
                 if (data.success) {
@@ -11575,7 +11596,7 @@ if (typeof userSettings !== 'undefined') {
     }
 
     function appMgrToggleActive(id) {
-        fetch('/api/admin/apps/' + id + '/toggle', {
+        adminFetch('/api/admin/apps/' + id + '/toggle', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({})
@@ -11659,7 +11680,7 @@ if (typeof userSettings !== 'undefined') {
             if (specificUsers.length === 0) { alert('请至少选择一个用户'); return; }
         }
 
-        fetch('/api/admin/apps/push', {
+        adminFetch('/api/admin/apps/push', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ appId, title, content, target, specificUsers, forceUpdate })
@@ -11706,7 +11727,7 @@ if (typeof userSettings !== 'undefined') {
         const el = document.getElementById('zsignStatus');
         if (!el) return;
         try {
-            const res = await fetch('/api/admin/certs/zsign-status');
+            const res = await adminFetch('/api/admin/certs/zsign-status');
             const data = await res.json();
             if (data.installed) {
                 el.style.background = '#d4edda'; el.style.color = '#155724';
@@ -11724,7 +11745,7 @@ if (typeof userSettings !== 'undefined') {
         const el = document.getElementById('zsignStatus');
         if (el) { el.style.background = '#d1ecf1'; el.style.color = '#0c5460'; el.textContent = '正在安装 zsign，请稍候…'; }
         try {
-            const res = await fetch('/api/admin/certs/install-zsign', { method: 'POST' });
+            const res = await adminFetch('/api/admin/certs/install-zsign', { method: 'POST' });
             const data = await res.json();
             alert(data.success ? 'zsign 安装成功' : ('安装失败：' + data.error));
             checkZsignStatus();
@@ -11734,7 +11755,7 @@ if (typeof userSettings !== 'undefined') {
     async function certLoadList() {
         checkZsignStatus();
         try {
-            const res = await fetch('/api/admin/certs/list');
+            const res = await adminFetch('/api/admin/certs/list');
             const data = await res.json();
             certListData = data.certs || [];
             const el = document.getElementById('certList');
@@ -11771,7 +11792,7 @@ if (typeof userSettings !== 'undefined') {
         fd.append('name', name);
         fd.append('password', password);
         try {
-            const res = await fetch('/api/admin/certs/upload', { method: 'POST', body: fd });
+            const res = await adminFetch('/api/admin/certs/upload', { method: 'POST', body: fd });
             const data = await res.json();
             if (data.success) {
                 alert('证书上传成功');
@@ -11789,7 +11810,7 @@ if (typeof userSettings !== 'undefined') {
     async function certDelete(id) {
         if (!confirm('确定删除该证书？')) return;
         try {
-            const res = await fetch('/api/admin/certs/' + id, { method: 'DELETE' });
+            const res = await adminFetch('/api/admin/certs/' + id, { method: 'DELETE' });
             const data = await res.json();
             if (data.success) { certLoadList(); } else { alert('删除失败: ' + data.error); }
         } catch (e) { alert('删除失败: ' + e.message); }
@@ -11806,7 +11827,7 @@ if (typeof userSettings !== 'undefined') {
         if (isNaN(idx) || idx < 0 || idx >= valid.length) { alert('无效选择'); return; }
         if (!confirm('确定用「' + valid[idx].name + '」重签名该 IPA？')) return;
         try {
-            const res = await fetch('/api/admin/apps/' + id + '/resign', {
+            const res = await adminFetch('/api/admin/apps/' + id + '/resign', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ certId: valid[idx].id })
             });

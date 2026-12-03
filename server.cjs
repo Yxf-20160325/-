@@ -793,7 +793,9 @@ setInterval(() => {
 
 
 // 推送通知系统
-const pushSubscriptions = new Map(); // 存储用户的推送订阅
+
+const pushSubscriptions = new Map(); // 存储用户的推送订阅（Web/移动端订阅对象）
+const pushTokens = new Map(); // 存储原生 App 推送 token，key=socket.id，value={token, platform, username}
 
 // 注册推送订阅
 app.post('/api/push/subscribe', express.json(), (req, res) => {
@@ -3718,12 +3720,12 @@ async function normalizeP12ForSecurity(srcPath, password, workDir) {
     const pemPath = path.join(workDir, 'cert_' + Math.random().toString(36).slice(2, 10) + '.pem');
     try {
         // 先解密导出为 PEM
-        await execFileAsync('openssl', ['pkcs12', '-in', srcPath, '-passin', 'pass:' + (password || ''),
-            '-nodes', '-out', pemPath]);
+
+        const opensslEnv = { ...process.env, P12_PASS: password || '' };
+        // 先解密导出为 PEM（密码经环境变量传入，避免出现在进程命令行）
+        await execFileAsync('openssl', ['pkcs12', '-in', srcPath, '-passin', 'env:P12_PASS', '-nodes', '-out', pemPath], { env: opensslEnv });
         // 再用传统 3DES + SHA1 MAC 重新导出
-        await execFileAsync('openssl', ['pkcs12', '-export', '-out', outPath, '-in', pemPath,
-            '-passout', 'pass:' + (password || ''),
-            '-certpbe', 'PBE-SHA1-3DES', '-keypbe', 'PBE-SHA1-3DES', '-macalg', 'sha1']);
+        await execFileAsync('openssl', ['pkcs12', '-export', '-out', outPath, '-in', pemPath, '-passout', 'env:P12_PASS', '-certpbe', 'PBE-SHA1-3DES', '-keypbe', 'PBE-SHA1-3DES', '-macalg', 'sha1'], { env: opensslEnv });
         return outPath;
     } catch (e) {
         // 转换失败时退回原文件（部分 p12 本来就是传统格式）
@@ -3947,7 +3949,7 @@ async function installZsign() {
 }
 
 // ===== 签名工具（zsign）状态与安装 =====
-app.get('/api/admin/certs/zsign-status', async (req, res) => {
+app.get('/api/admin/certs/zsign-status', adminApiAuthMiddleware, async (req, res) => {
     try {
         const z = await ensureZsign();
         res.json({ success: true, installed: !!z, path: z || null,
@@ -3955,7 +3957,7 @@ app.get('/api/admin/certs/zsign-status', async (req, res) => {
             binaryName: zsignBinaryName(), fallbackCodesign: process.platform === 'darwin' });
     } catch (e) { res.status(500).json({ success: false, error: e.message }); }
 });
-app.post('/api/admin/certs/install-zsign', async (req, res) => {
+app.post('/api/admin/certs/install-zsign', adminApiAuthMiddleware, async (req, res) => {
     try {
         const p = await installZsign();
         res.json({ success: true, path: p, message: 'zsign 安装成功' });
@@ -3964,7 +3966,7 @@ app.post('/api/admin/certs/install-zsign', async (req, res) => {
 
 // ===== 证书管理 API =====
 // 列出证书
-app.get('/api/admin/certs/list', (req, res) => {
+app.get('/api/admin/certs/list', adminApiAuthMiddleware, (req, res) => {
     try {
         const data = loadCertsData();
         const certs = data.certs.map(c => ({
@@ -3980,7 +3982,7 @@ app.get('/api/admin/certs/list', (req, res) => {
 });
 
 // 上传证书（p12 + mobileprovision）
-app.post('/api/admin/certs/upload', upload.fields([
+app.post('/api/admin/certs/upload', adminApiAuthMiddleware, upload.fields([
     { name: 'p12File', maxCount: 1 },
     { name: 'mobileprovisionFile', maxCount: 1 }
 ]), async (req, res) => {
@@ -4005,11 +4007,15 @@ app.post('/api/admin/certs/upload', upload.fields([
         let status = 'ok', statusMsg = '', identityHash = '', identityName = '';
         try {
             const p12Abs = path.join(CERT_DIR, p12Name);
+
+            const certOpensslEnv = { ...process.env, P12_PASS: password || '' };
             const probe = await execFileAsync('openssl',
-                ['pkcs12', '-in', p12Abs, '-passin', 'pass:' + (password || ''), '-nokeys', '-noout']);
+
+                ['pkcs12', '-in', p12Abs, '-passin', 'env:P12_PASS', '-nokeys', '-noout'], { env: certOpensslEnv });
             // 提取证书 CN 作为签名身份名
             const certsOut = await execFileAsync('openssl',
-                ['pkcs12', '-in', p12Abs, '-passin', 'pass:' + (password || ''), '-nokeys', '-clcerts']);
+
+                ['pkcs12', '-in', p12Abs, '-passin', 'env:P12_PASS', '-nokeys', '-clcerts'], { env: certOpensslEnv });
             const subjMatch = (certsOut.stdout || '').match(/subject=([^\n]+)/);
             if (subjMatch) {
                 const cnMatch = subjMatch[1].match(/CN=([^/\n]+)/);
@@ -4043,7 +4049,7 @@ app.post('/api/admin/certs/upload', upload.fields([
 });
 
 // 删除证书
-app.delete('/api/admin/certs/:id', (req, res) => {
+app.delete('/api/admin/certs/:id', adminApiAuthMiddleware, (req, res) => {
     try {
         const id = safeCertId(req.params.id);
         if (!id) return res.status(400).json({ success: false, error: '证书ID非法' });
@@ -4064,7 +4070,7 @@ app.delete('/api/admin/certs/:id', (req, res) => {
 });
 
 // 为已有 APP 重新签名
-app.post('/api/admin/apps/:id/resign', async (req, res) => {
+app.post('/api/admin/apps/:id/resign', adminApiAuthMiddleware, express.json(), async (req, res) => {
     try {
         const { id } = req.params;
         const certId = safeCertId((req.body && req.body.certId) || '');
@@ -4105,9 +4111,19 @@ app.post('/api/admin/apps/:id/resign', async (req, res) => {
 });
 
 // APP 管理 API - 上传APP
-const appUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_APP_SIZE } });
+
+const appUpload = multer({
+    storage: multer.diskStorage({
+        destination: function (req, file, cb) { cb(null, APP_DIR); },
+        filename: function (req, file, cb) {
+            const ext = path.extname(file.originalname || '') || '.ipa';
+            cb(null, Date.now().toString(36) + Math.random().toString(36).slice(2, 10) + ext);
+        }
+    }),
+    limits: { fileSize: MAX_APP_SIZE }
+});
 // APP 管理 API - 获取APP列表
-app.get('/api/admin/apps/list', (req, res) => {
+app.get('/api/admin/apps/list', adminApiAuthMiddleware, (req, res) => {
     try {
         const data = loadAppsData();
         const apps = data.apps.map(app => ({
@@ -4124,7 +4140,7 @@ app.get('/api/admin/apps/list', (req, res) => {
     }
 });
 
-app.post('/api/admin/apps/upload', (req, res) => {
+app.post('/api/admin/apps/upload', adminApiAuthMiddleware, (req, res) => {
     appUpload.single('appFile')(req, res, (err) => {
         if (err) {
             return res.status(400).json({ success: false, error: '文件上传失败: ' + err.message });
@@ -4142,11 +4158,13 @@ app.post('/api/admin/apps/upload', (req, res) => {
             if (!name || !version) {
                 return res.status(400).json({ success: false, error: 'APP名称和版本号不能为空' });
             }
+
             const appId = Date.now().toString(36) + Math.random().toString(36).substring(2, 8);
             const ext = path.extname(file.originalname || '') || '.ipa';
             const newFilename = `${appId}${ext}`;
             const newPath = path.join(APP_DIR, newFilename);
-            fs.writeFileSync(newPath, file.buffer);
+            // multer 已以流方式写入磁盘（非内存），此处仅重命名到最终文件名
+            fs.renameSync(file.path, newPath);
 
             const appData = {
                 id: appId,
@@ -4173,7 +4191,7 @@ app.post('/api/admin/apps/upload', (req, res) => {
 });
 
 // APP 管理 API - 删除APP
-app.delete('/api/admin/apps/:id', (req, res) => {
+app.delete('/api/admin/apps/:id', adminApiAuthMiddleware, (req, res) => {
     try {
         const { id } = req.params;
         const data = loadAppsData();
@@ -4203,7 +4221,7 @@ app.delete('/api/admin/apps/:id', (req, res) => {
 });
 
 // APP 管理 API - 推送APP更新
-app.post('/api/admin/apps/push', express.json(), (req, res) => {
+app.post('/api/admin/apps/push', adminApiAuthMiddleware, express.json(), (req, res) => {
     try {
         const { appId, title, content, target, probability, specificUsers, forceUpdate } = req.body;
 
@@ -4288,7 +4306,7 @@ app.post('/api/admin/apps/push', express.json(), (req, res) => {
 });
 
 // APP 管理 API - 设置APP状态
-app.post('/api/admin/apps/:id/toggle', express.json(), (req, res) => {
+app.post('/api/admin/apps/:id/toggle', adminApiAuthMiddleware, express.json(), (req, res) => {
     try {
         const { id } = req.params;
         const { isActive } = req.body;
@@ -4989,7 +5007,10 @@ function csrfProtectionMiddleware(req, res, next) {
         '/api/mobile/send-message', '/api/files/upload', '/api/upload-image',
         '/api/upload-audio', '/api/push/', '/api/plugins/docs'
     ];
-    if (csrfExemptPrefixes.some((prefix) => req.path.startsWith(prefix))) {
+    // 修复：本中间件挂在 app.use('/api/', ...) 下，req.path 为相对路径（如 /wechat/xxx）。
+    // 用 originalUrl 归一化后判断，保证 csrfExemptPrefixes 的全路径前缀真正生效。
+    const csrfFullPath = (req.originalUrl || req.path).split('?')[0];
+    if (csrfExemptPrefixes.some((prefix) => csrfFullPath.startsWith(prefix) || req.path.startsWith(prefix.replace('/api', '')))) {
         return next();
     }
 
@@ -5618,6 +5639,22 @@ io.on('connection', (socket) => {
         
         // 保存用户对象
         users.set(socket.id, user);
+
+        // 原生 App 注册推送 token（iOS/Android Capacitor PushNotifications）
+        socket.on('register-push-token', (data) => {
+            try {
+                if (!data || !data.token) return;
+                pushTokens.set(socket.id, {
+                    token: data.token,
+                    platform: data.platform || 'ios',
+                    username: user.username,
+                    registeredAt: Date.now()
+                });
+                console.log(`[推送] 用户 ${user.username} (${socket.id}) 注册推送 token，platform=${data.platform}`);
+            } catch (e) {
+                console.error('[推送] register-push-token 处理失败:', e);
+            }
+        });
 
         // 持久化用户（模块 4）—— upsert
         db.upsertUser(user);
@@ -7957,6 +7994,9 @@ io.on('connection', (socket) => {
     // 断开连接事件
     socket.on('disconnect', () => {
         const user = users.get(socket.id);
+
+            // 清理原生 App 推送 token
+            pushTokens.delete(socket.id);
         if (user) {
             // 获取用户IP（从socket或用户对象中）
             const userIP = socket.handshake.address || user.ip;
