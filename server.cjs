@@ -7,6 +7,9 @@ const path = require('path');
 const fs = require('fs');
 const bcrypt = require('bcryptjs');
 const multer = require('multer');
+const { execFile } = require('child_process');
+const { promisify } = require('util');
+const execFileAsync = promisify(execFile);
 
 const upload = multer({
     storage: multer.memoryStorage(),
@@ -3658,6 +3661,10 @@ app.get('/api/files/*/content', (req, res) => {
 // APP 管理 API 配置
 const APP_DIR = path.join(__dirname, 'apps');
 const MAX_APP_SIZE = 500 * 1024 * 1024; // 500MB 最大APP大小
+// iOS 证书管理（p12 + mobileprovision）
+const CERT_DIR = path.join(__dirname, 'storage', 'certs');
+const CERTS_DATA_FILE = path.join(__dirname, 'storage', 'certs.json');
+const CERT_WORK_DIR = path.join(__dirname, 'storage', 'cert-work');
 
 // XML转义函数
 function escapeXml(str) {
@@ -3674,9 +3681,157 @@ function escapeXml(str) {
 if (!fs.existsSync(APP_DIR)) {
     fs.mkdirSync(APP_DIR, { recursive: true });
 }
+// 确保证书相关目录存在
+[CERT_DIR, CERT_WORK_DIR].forEach(function (d) {
+    if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true });
+});
 
 // APP 数据文件路径
 const APPS_DATA_FILE = path.join(__dirname, 'storage', 'apps.json');
+
+
+// ===== iOS 证书管理：数据读写 =====
+function loadCertsData() {
+    try {
+        if (fs.existsSync(CERTS_DATA_FILE)) {
+            return JSON.parse(fs.readFileSync(CERTS_DATA_FILE, 'utf8'));
+        }
+    } catch (e) { console.error('加载证书数据失败:', e); }
+    return { certs: [] };
+}
+function saveCertsData(data) {
+    try {
+        const dir = path.dirname(CERTS_DATA_FILE);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(CERTS_DATA_FILE, JSON.stringify(data, null, 2));
+    } catch (e) { console.error('保存证书数据失败:', e); }
+}
+function safeCertId(id) {
+    return /^[a-zA-Z0-9_-]+$/.test(id || '') ? id : null;
+}
+
+
+// 将 p12 转成 macOS security 兼容的传统格式（SHA1/3DES）
+// 新版 OpenSSL 生成的 AES-256 p12 直接 import 会 MAC verification failed
+async function normalizeP12ForSecurity(srcPath, password, workDir) {
+    const outPath = path.join(workDir, 'cert_' + Math.random().toString(36).slice(2, 10) + '.p12');
+    const pemPath = path.join(workDir, 'cert_' + Math.random().toString(36).slice(2, 10) + '.pem');
+    try {
+        // 先解密导出为 PEM
+        await execFileAsync('openssl', ['pkcs12', '-in', srcPath, '-passin', 'pass:' + (password || ''),
+            '-nodes', '-out', pemPath]);
+        // 再用传统 3DES + SHA1 MAC 重新导出
+        await execFileAsync('openssl', ['pkcs12', '-export', '-out', outPath, '-in', pemPath,
+            '-passout', 'pass:' + (password || ''),
+            '-certpbe', 'PBE-SHA1-3DES', '-keypbe', 'PBE-SHA1-3DES', '-macalg', 'sha1']);
+        return outPath;
+    } catch (e) {
+        // 转换失败时退回原文件（部分 p12 本来就是传统格式）
+        try { fs.unlinkSync(pemPath); } catch (_) {}
+        return srcPath;
+    }
+}
+
+// 从 mobileprovision 解析 bundle id / team id（plist 在 CMS 签名包裹中，文本搜索即可）
+function parseProvisioningProfile(buf) {
+    const txt = buf.toString('latin1');
+    function plistVal(key) {
+        const m = txt.match(new RegExp('<key>' + key + '</key>\\s*<string>([^<]+)</string>'));
+        return m ? m[1] : null;
+    }
+    let appId = plistVal('com.apple.developer.team-identifier') || '';
+    // application-identifier 形如 TEAMID.com.example.app
+    const appIdentifier = plistVal('application-identifier');
+    let bundleId = null;
+    if (appIdentifier) {
+        const parts = appIdentifier.split('.');
+        bundleId = parts.slice(1).join('.'); // 去掉 team id 前缀
+        if (!appId) appId = parts[0];
+    }
+    const teamName = plistVal('TeamName') || '';
+    const expirationDate = (txt.match(/<key>ExpirationDate<\/key>\s*<date>([^<]+)<\/date>/) || [])[1] || null;
+    return { bundleId, teamId: appId, teamName, expirationDate };
+}
+
+// 用 codesign 重签名 IPA（macOS，需 Xcode 命令行工具）
+// 流程：临时钥匙串导入 p12 → 解压 IPA → 替换描述文件 → codesign → 重打包
+async function resignIpa(ipaPath, cert, outPath) {
+    const os = require('os');
+    const workName = 'sign_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+    const work = path.join(CERT_WORK_DIR, workName);
+    const payloadDir = path.join(work, 'Payload');
+    const keychainPath = path.join(work, 'sign.keychain-db');
+    const keychainPass = 'chatroom_' + Math.random().toString(36).slice(2, 12);
+    const origListRef = { value: null };
+    try {
+        fs.mkdirSync(work, { recursive: true });
+        const p12Path = path.join(CERT_DIR, cert.p12File);
+        const provPath = path.join(CERT_DIR, cert.mobileprovisionFile);
+        const certPass = cert.p12Password || '';
+
+        // 1) 创建临时钥匙串并导入 p12
+        await execFileAsync('security', ['create-keychain', '-p', keychainPass, keychainPath]);
+        await execFileAsync('security', ['unlock-keychain', '-p', keychainPass, keychainPath]);
+        await execFileAsync('security', ['set-keychain-settings', '-t', '3600', '-u', keychainPath]);
+        const p12ForImport = await normalizeP12ForSecurity(p12Path, certPass, work);
+        await execFileAsync('security', ['import', p12ForImport, '-k', keychainPath, '-P', certPass, '-A']);
+        // 把系统里的 Apple 中间/根证书导入临时钥匙串，帮助 codesign 构建证书链
+        try {
+            const sysKeychains = ['/Library/Keychains/System.keychain', '/System/Library/Keychains/SystemRootCertificates.keychain'];
+            for (const skc of sysKeychains) {
+                if (!fs.existsSync(skc)) continue;
+                for (const cname of ['Apple Worldwide Developer Relations', 'Apple Root CA']) {
+                    const pem = (await execFileAsync('security', ['find-certificate', '-a', '-c', cname, '-p', skc])).stdout || '';
+                    if (pem && pem.includes('BEGIN CERTIFICATE')) {
+                        const tmpPem = path.join(work, 'ca_' + Math.random().toString(36).slice(2, 8) + '.pem');
+                        fs.writeFileSync(tmpPem, pem);
+                        try { await execFileAsync('security', ['import', tmpPem, '-k', keychainPath]); } catch (e2) {}
+                        try { fs.unlinkSync(tmpPem); } catch (e2) {}
+                    }
+                }
+            }
+        } catch (e) {}
+        try { await execFileAsync('security', ['set-key-partition-list', '-S', 'apple-tool:,apple:,codesign:', '-s', '-k', keychainPass, keychainPath]); } catch (e) {}
+        // codesign 只在默认搜索列表里找身份，临时把钥匙串加入，签名后恢复
+        const origListRaw = (await execFileAsync('security', ['list-keychains', '-d', 'user'])).stdout || '';
+        const origList = origListRaw.split('\n').map(function (x) { return x.trim().replace(/^"|"$/g, ''); }).filter(Boolean);
+        origListRef.value = origList;
+        await execFileAsync('security', ['list-keychains', '-d', 'user', '-s', keychainPath].concat(origList));
+
+        // 2) 解压 IPA
+        await execFileAsync('unzip', ['-q', ipaPath, '-d', work]);
+        const apps = fs.readdirSync(payloadDir).filter(n => n.endsWith('.app'));
+        if (!apps.length) throw new Error('IPA 中未找到 .app 目录');
+        const appDir = path.join(payloadDir, apps[0]);
+
+        // 3) 替换描述文件
+        fs.copyFileSync(provPath, path.join(appDir, 'embedded.mobileprovision'));
+
+        // 4) 找到签名身份
+        const findArgs = ['find-identity', '-v', '-p', 'codesigning', keychainPath];
+        const idOut = (await execFileAsync('security', findArgs)).stdout || '';
+        const idMatch = idOut.match(/[A-Fa-f0-9]{40}/);
+        const identity = cert.identityHash || (idMatch ? idMatch[0] : '');
+        if (!identity) throw new Error('钥匙串中未找到有效签名身份，请检查 p12 证书和密码');
+
+        // 5) 重签名（先签框架/扩展，再签主 app）
+        await execFileAsync('codesign', ['-f', '-s', identity, '--timestamp=none',
+            appDir], { maxBuffer: 10 * 1024 * 1024 });
+
+        // 6) 重新打包 IPA
+        await execFileAsync('zip', ['-q', '-r', outPath, 'Payload', '-x', '*.DS_Store'], { cwd: work });
+
+        return { success: true, identity };
+    } finally {
+        try {
+            if (origListRef.value) {
+                await execFileAsync('security', ['list-keychains', '-d', 'user', '-s'].concat(origListRef.value));
+            }
+        } catch (e) {}
+        try { await execFileAsync('security', ['delete-keychain', keychainPath]); } catch (e) {}
+        try { fs.rmSync(work, { recursive: true, force: true }); } catch (e) {}
+    }
+}
 
 // 加载APP列表
 function loadAppsData() {
@@ -3710,6 +3865,9 @@ app.get('/api/admin/apps/list', (req, res) => {
         // 添加完整URL
         const apps = data.apps.map(app => ({
             ...app,
+            isSigned: !!(app.signedFilename && fs.existsSync(path.join(APP_DIR, app.signedFilename))),
+            signTime: app.signTime || null,
+            signedByCertId: app.signedByCertId || null,
             downloadUrl: `/apps/download/${app.id}`
         }));
         res.json({ success: true, apps, pushHistory: data.pushHistory || [] });
@@ -3719,64 +3877,198 @@ app.get('/api/admin/apps/list', (req, res) => {
     }
 });
 
-// APP 管理 API - 上传APP
-app.post('/api/admin/apps/upload', (req, res) => {
+// ===== 证书管理 API =====
+// 列出证书
+app.get('/api/admin/certs/list', (req, res) => {
     try {
-        const formidable = require('formidable');
-        const form = formidable({
-            uploadDir: APP_DIR,
-            keepExtensions: true,
-            maxFileSize: MAX_APP_SIZE
+        const data = loadCertsData();
+        const certs = data.certs.map(c => ({
+            id: c.id, name: c.name, bundleId: c.bundleId, teamId: c.teamId,
+            teamName: c.teamName, expirationDate: c.expirationDate,
+            uploadTime: c.uploadTime, status: c.status || 'ok', identityName: c.identityName || null
+        }));
+        res.json({ success: true, certs });
+    } catch (e) {
+        console.error('获取证书列表失败:', e);
+        res.status(500).json({ success: false, error: '获取证书列表失败' });
+    }
+});
+
+// 上传证书（p12 + mobileprovision）
+app.post('/api/admin/certs/upload', upload.fields([
+    { name: 'p12File', maxCount: 1 },
+    { name: 'mobileprovisionFile', maxCount: 1 }
+]), async (req, res) => {
+    try {
+        const p12 = req.files && req.files.p12File && req.files.p12File[0];
+        const prov = req.files && req.files.mobileprovisionFile && req.files.mobileprovisionFile[0];
+        if (!p12 || !prov) {
+            return res.status(400).json({ success: false, error: '请同时上传 .p12 和 .mobileprovision 文件' });
+        }
+        const name = (req.body.name || '').trim() || path.basename(p12.originalname || 'cert');
+        const password = req.body.password || '';
+        const certId = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+        const p12Name = certId + '.p12';
+        const provName = certId + '.mobileprovision';
+        fs.writeFileSync(path.join(CERT_DIR, p12Name), p12.buffer);
+        fs.writeFileSync(path.join(CERT_DIR, provName), prov.buffer);
+
+        let info = { bundleId: null, teamId: null, teamName: null, expirationDate: null };
+        try { info = parseProvisioningProfile(prov.buffer); } catch (e) { console.warn('解析描述文件失败:', e); }
+
+        // 验证 p12 密码是否可用（security 能识别身份）
+        let status = 'ok', statusMsg = '', identityHash = '', identityName = '';
+        try {
+            const testKeychain = path.join(CERT_WORK_DIR, 'verify_' + certId + '.keychain-db');
+            const pass = 'verify_' + Math.random().toString(36).slice(2, 10);
+            await execFileAsync('security', ['create-keychain', '-p', pass, testKeychain]);
+            await execFileAsync('security', ['unlock-keychain', '-p', pass, testKeychain]);
+            const normalized = await normalizeP12ForSecurity(path.join(CERT_DIR, p12Name), password, CERT_WORK_DIR);
+            await execFileAsync('security', ['import', normalized, '-k', testKeychain,
+                '-P', password, '-T', '/usr/bin/codesign', '-T', '/usr/bin/security']);
+            const idRaw = await execFileAsync('security', ['find-identity', '-v', '-p', 'codesigning', testKeychain]);
+            const idOut = idRaw.stdout || '';
+            // find-identity -v 输出形如: 1) ABCDEF... "iPhone Distribution: ..."（无 SHA1 hash 字样）
+            const idHash = (idOut.match(/[A-Fa-f0-9]{40}/) || [])[0] || '';
+            const idName = (idOut.match(/\d+\)\s+[A-Fa-f0-9]{40}\s+"([^"]+)"/) || [])[1] || '';
+            if (!idHash) { status = 'invalid'; statusMsg = '未找到有效签名身份（请确认是 iPhone Distribution 代码签名证书）'; }
+            else { identityHash = idHash; identityName = idName; }
+            await execFileAsync('security', ['delete-keychain', testKeychain]);
+            // 清理转换临时文件
+            if (normalized !== path.join(CERT_DIR, p12Name)) { try { fs.unlinkSync(normalized); } catch (e2) {} }
+        } catch (e) {
+            status = 'invalid';
+            statusMsg = '证书或密码错误：' + (e.stderr || e.message || '').toString().slice(0, 120);
+        }
+
+        const data = loadCertsData();
+        const cert = {
+            id: certId, name, p12File: p12Name, mobileprovisionFile: provName,
+            p12Password: password, ...info,
+            identityHash, identityName,
+            uploadTime: new Date().toISOString(), status, statusMsg
+        };
+        data.certs.push(cert);
+        saveCertsData(data);
+        res.json({ success: status === 'ok', cert: {
+            id: cert.id, name: cert.name, bundleId: cert.bundleId, teamId: cert.teamId,
+            teamName: cert.teamName, expirationDate: cert.expirationDate, status, statusMsg,
+            identityName: cert.identityName
+        } });
+    } catch (e) {
+        console.error('上传证书失败:', e);
+        res.status(500).json({ success: false, error: '上传证书失败: ' + e.message });
+    }
+});
+
+// 删除证书
+app.delete('/api/admin/certs/:id', (req, res) => {
+    try {
+        const id = safeCertId(req.params.id);
+        if (!id) return res.status(400).json({ success: false, error: '证书ID非法' });
+        const data = loadCertsData();
+        const idx = data.certs.findIndex(c => c.id === id);
+        if (idx === -1) return res.status(404).json({ success: false, error: '证书不存在' });
+        const cert = data.certs[idx];
+        [cert.p12File, cert.mobileprovisionFile].forEach(f => {
+            const p = path.join(CERT_DIR, f || '');
+            if (f && fs.existsSync(p)) { try { fs.unlinkSync(p); } catch (e) {} }
         });
+        data.certs.splice(idx, 1);
+        saveCertsData(data);
+        res.json({ success: true, message: '证书已删除' });
+    } catch (e) {
+        res.status(500).json({ success: false, error: '删除证书失败' });
+    }
+});
 
-        form.parse(req, (err, fields, files) => {
-            if (err) {
-                return res.status(400).json({ success: false, error: '文件上传失败: ' + err.message });
-            }
+// 为已有 APP 重新签名
+app.post('/api/admin/apps/:id/resign', async (req, res) => {
+    try {
+        const { id } = req.params;
+        const certId = safeCertId((req.body && req.body.certId) || '');
+        if (!certId) return res.status(400).json({ success: false, error: '请选择证书' });
+        const certData = loadCertsData();
+        const cert = certData.certs.find(c => c.id === certId);
+        if (!cert) return res.status(404).json({ success: false, error: '证书不存在' });
+        if (cert.status !== 'ok') return res.status(400).json({ success: false, error: '证书无效：' + (cert.statusMsg || '未验证通过') });
 
-            const file = files.appFile && files.appFile[0];
+        const data = loadAppsData();
+        const app = data.apps.find(a => a.id === id);
+        if (!app) return res.status(404).json({ success: false, error: 'APP不存在' });
+        const src = path.join(APP_DIR, app.filename);
+        if (!fs.existsSync(src)) return res.status(404).json({ success: false, error: 'APP文件不存在' });
+
+        const signedName = app.id + '_signed.ipa';
+        const out = path.join(APP_DIR, signedName);
+        const result = await resignIpa(src, cert, out);
+        app.signedFilename = signedName;
+        app.signedByCertId = certId;
+        app.signTime = new Date().toISOString();
+        app.bundleId = cert.bundleId || app.bundleId;
+        saveAppsData(data);
+        res.json({ success: true, message: '重签名成功', app: {
+            id: app.id, signed: true, signedAt: app.signTime, bundleId: app.bundleId
+        } });
+    } catch (e) {
+        console.error('重签名失败:', e);
+        const rawErr = (e.stderr || e.message || '').toString();
+        let hint = '';
+        if (/build chain|CSSMERR_CSP_VERIFY_FAILED|self-signed root/i.test(rawErr)) {
+            hint = '（证书链不完整：请确保 p12 包含 Apple WWDR G3 中间证书，或从 Apple Developer 重新导出完整证书）';
+        } else if (/no identity found/i.test(rawErr)) {
+            hint = '（签名身份未找到：请确认 p12 密码正确且为 iPhone Distribution 证书）';
+        }
+        res.status(500).json({ success: false, error: '重签名失败: ' + rawErr.slice(0, 160) + hint });
+    }
+});
+
+// APP 管理 API - 上传APP
+const appUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_APP_SIZE } });
+app.post('/api/admin/apps/upload', (req, res) => {
+    appUpload.single('appFile')(req, res, (err) => {
+        if (err) {
+            return res.status(400).json({ success: false, error: '文件上传失败: ' + err.message });
+        }
+        try {
+            const file = req.file;
             if (!file) {
                 return res.status(400).json({ success: false, error: '请选择要上传的APP文件' });
             }
-
-            const { name, version, description, packageName } = fields;
+            const name = req.body.name;
+            const version = req.body.version;
+            const description = req.body.description || '';
+            const packageName = req.body.packageName || '';
             if (!name || !version) {
-                // 删除上传的文件
-                fs.unlinkSync(file.filepath);
                 return res.status(400).json({ success: false, error: 'APP名称和版本号不能为空' });
             }
-
             const appId = Date.now().toString(36) + Math.random().toString(36).substring(2, 8);
-            const ext = path.extname(file.originalFilename || file.newFilename);
+            const ext = path.extname(file.originalname || '') || '.ipa';
             const newFilename = `${appId}${ext}`;
             const newPath = path.join(APP_DIR, newFilename);
-
-            // 重命名文件
-            fs.renameSync(file.filepath, newPath);
+            fs.writeFileSync(newPath, file.buffer);
 
             const appData = {
                 id: appId,
-                name: name[0] || name,
-                version: version[0] || version,
-                description: (packageName ? (packageName[0] || packageName) + '\n' : '') + (description[0] || description || ''),
+                name,
+                version,
+                description: (packageName ? packageName + '\n' : '') + description,
                 filename: newFilename,
-                originalName: file.originalFilename || file.newFilename,
+                originalName: file.originalname,
                 size: file.size,
                 uploadTime: new Date().toISOString(),
                 downloadCount: 0,
                 isActive: true
             };
-
             const data = loadAppsData();
             data.apps.push(appData);
             saveAppsData(data);
-
             res.json({ success: true, app: appData });
-        });
-    } catch (error) {
-        console.error('上传APP失败:', error);
-        res.status(500).json({ success: false, error: '上传APP失败' });
-    }
+        } catch (error) {
+            console.error('上传APP失败:', error);
+            res.status(500).json({ success: false, error: '上传APP失败: ' + error.message });
+        }
+    });
 });
 
 // APP 管理 API - 删除APP
@@ -3909,7 +4201,9 @@ app.get('/apps/download/:id', (req, res) => {
             return res.status(404).send('APP不存在或已禁用');
         }
 
-        const filePath = path.join(APP_DIR, app.filename);
+        // 优先使用重签名版本
+        const useName = (app.signedFilename && fs.existsSync(path.join(APP_DIR, app.signedFilename))) ? app.signedFilename : app.filename;
+        const filePath = path.join(APP_DIR, useName);
         if (!fs.existsSync(filePath)) {
             return res.status(404).send('APP文件不存在');
         }
@@ -3919,7 +4213,7 @@ app.get('/apps/download/:id', (req, res) => {
         saveAppsData(data);
 
         // 发送文件
-        res.download(filePath, app.originalName);
+        res.download(filePath, app.originalName || app.name + path.extname(useName));
     } catch (error) {
         console.error('下载APP失败:', error);
         res.status(500).send('下载APP失败');
@@ -4580,7 +4874,10 @@ function csrfProtectionMiddleware(req, res, next) {
     }
 
     // 管理后台接口已有管理员令牌/密码鉴权，CSRF 保护多余，直接放行
-    if (req.path.startsWith('/api/admin/')) {
+    // 注意：app.use('/api/', ...) 挂载后 req.path 是相对路径（如 /admin/certs/upload），
+    // 因此用 req.originalUrl 判断完整路径，避免所有 /api/admin/* POST 被误拦
+    const fullPath = (req.originalUrl || req.path).split('?')[0];
+    if (fullPath.startsWith('/api/admin/') || req.path.startsWith('/admin/')) {
         return next();
     }
     

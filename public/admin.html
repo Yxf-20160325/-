@@ -3309,6 +3309,21 @@
                     </div>
                 </div>
 
+                <!-- iOS 证书管理 -->
+                <div class="section" style="margin: 10px 0 24px; padding: 18px; border: 1px solid #dee2e6; border-radius: 12px; background: #f8fbff;">
+                    <h3 style="margin-top: 0;">🍎 iOS 签名证书管理</h3>
+                    <p style="color:#666;font-size:13px;margin-bottom:14px;">上传企业/AdHoc 证书（.p12 + .mobileprovision）后，可对 IPA 重签名并生成 OTA 安装链接。需 macOS 且安装 Xcode 命令行工具。</p>
+                    <div class="input-group" style="flex-wrap: wrap; gap: 8px; align-items: flex-end;">
+                        <div style="min-width:150px;"><label style="font-size:12px;color:#666;">证书名称</label><input type="text" id="certName" placeholder="例如：企业分发证书" style="width:100%;padding:8px;border:1px solid #dee2e6;border-radius:6px;"></div>
+                        <div style="min-width:150px;"><label style="font-size:12px;color:#666;">P12 密码</label><input type="password" id="certPassword" placeholder="p12 密码" style="width:100%;padding:8px;border:1px solid #dee2e6;border-radius:6px;"></div>
+                        <div style="min-width:180px;"><label style="font-size:12px;color:#666;">.p12 文件</label><input type="file" id="certP12File" accept=".p12" style="width:100%;padding:6px;"></div>
+                        <div style="min-width:200px;"><label style="font-size:12px;color:#666;">.mobileprovision 文件</label><input type="file" id="certProvFile" accept=".mobileprovision" style="width:100%;padding:6px;"></div>
+                        <button class="btn btn-success" onclick="certUpload()" style="height:38px;">上传证书</button>
+                        <button class="btn btn-secondary" onclick="certLoadList()" style="height:38px;">刷新证书</button>
+                    </div>
+                    <div id="certList" style="margin-top:14px;"></div>
+                </div>
+
                 <!-- 工具栏 -->
                 <div class="input-group" style="margin-bottom: 16px; flex-wrap: wrap; gap: 8px;">
                     <button class="btn btn-primary" onclick="appMgrLoadAll()">刷新列表</button>
@@ -11419,6 +11434,7 @@ if (typeof userSettings !== 'undefined') {
     let appMgrCurrentApps = [];
 
     function appMgrLoadAll() {
+        certLoadList();
         fetch('/api/admin/apps/list')
             .then(r => r.json())
             .then(data => {
@@ -11462,16 +11478,19 @@ if (typeof userSettings !== 'undefined') {
                     <div>
                         <b style="font-size:16px;">${escapeHtml(app.name)}</b>
                         <span style="background:${app.isActive ? '#28a745' : '#dc3545'};color:white;padding:2px 8px;border-radius:10px;font-size:12px;margin-left:8px;">${app.isActive ? '已激活' : '已禁用'}</span>
+                        ${app.isSigned ? '<span style="background:#6f42c1;color:white;padding:2px 8px;border-radius:10px;font-size:12px;margin-left:6px;">已签名</span>' : ''}
                     </div>
                     <div style="display:flex;gap:6px;">
                         <button class="btn btn-sm btn-primary" onclick="appMgrShowPush('${app.id}')" ${!app.isActive ? 'disabled' : ''}>推送</button>
                         <button class="btn btn-sm btn-warning" onclick="appMgrToggleActive('${app.id}')">${app.isActive ? '禁用' : '启用'}</button>
+                        ${app.name.toLowerCase().endsWith('.ipa') || app.originalName?.toLowerCase().endsWith('.ipa') ? `<button class="btn btn-sm btn-primary" onclick="appMgrResign('${app.id}')">重签名</button>` : ''}
                         <button class="btn btn-sm btn-danger" onclick="appMgrDelete('${app.id}')">删除</button>
                     </div>
                 </div>
                 <div style="color:#666;font-size:13px;">
                     <div><b>版本:</b> ${escapeHtml(app.version)} | <b>大小:</b> ${formatFileSize(app.size)} | <b>下载:</b> ${app.downloadCount || 0}</div>
                     <div style="margin-top:4px;"><b>上传时间:</b> ${new Date(app.uploadTime).toLocaleString()}</div>
+                    ${app.signTime ? `<div style="margin-top:4px;"><b>签名时间:</b> ${new Date(app.signTime).toLocaleString()}</div>` : ''}
                     ${app.description ? `<div style="margin-top:4px;"><b>描述:</b> ${escapeHtml(app.description)}</div>` : ''}
                     <div style="margin-top:6px;">
                         <a href="${app.downloadUrl}" target="_blank" class="btn btn-sm btn-info">下载文件</a>
@@ -11629,6 +11648,92 @@ if (typeof userSettings !== 'undefined') {
                 </div>
             </div>
         `).join('');
+    }
+
+    // ===== iOS 证书管理 =====
+    let certListData = [];
+    async function certLoadList() {
+        try {
+            const res = await fetch('/api/admin/certs/list');
+            const data = await res.json();
+            certListData = data.certs || [];
+            const el = document.getElementById('certList');
+            if (!el) return;
+            if (certListData.length === 0) {
+                el.innerHTML = '<div style="color:#999;font-size:13px;">暂无证书</div>';
+                return;
+            }
+            el.innerHTML = certListData.map(c => `
+                <div style="background:#fff;border:1px solid #dee2e6;border-radius:8px;padding:10px 12px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+                    <div style="font-size:13px;">
+                        <b>${escapeHtml(c.name)}</b>
+                        <span style="background:${c.status === 'ok' ? '#28a745' : '#dc3545'};color:#fff;padding:1px 8px;border-radius:10px;font-size:11px;margin-left:6px;">${c.status === 'ok' ? '有效' : '无效'}</span>
+                        ${c.bundleId ? `<div style="color:#666;">Bundle ID: ${escapeHtml(c.bundleId)}</div>` : ''}
+                        ${c.teamName ? `<div style="color:#666;">团队: ${escapeHtml(c.teamName)}</div>` : ''}
+                        ${c.expirationDate ? `<div style="color:#666;">过期: ${new Date(c.expirationDate).toLocaleDateString()}</div>` : ''}
+                        ${c.statusMsg ? `<div style="color:#dc3545;font-size:12px;">${escapeHtml(c.statusMsg)}</div>` : ''}
+                    </div>
+                    <button class="btn btn-sm btn-danger" onclick="certDelete('${c.id}')">删除</button>
+                </div>
+            `).join('');
+        } catch (e) { console.error('加载证书失败:', e); }
+    }
+
+    async function certUpload() {
+        const p12File = document.getElementById('certP12File').files[0];
+        const provFile = document.getElementById('certProvFile').files[0];
+        const name = document.getElementById('certName').value.trim();
+        const password = document.getElementById('certPassword').value;
+        if (!p12File || !provFile) { alert('请选择 .p12 和 .mobileprovision 文件'); return; }
+        const fd = new FormData();
+        fd.append('p12File', p12File);
+        fd.append('mobileprovisionFile', provFile);
+        fd.append('name', name);
+        fd.append('password', password);
+        try {
+            const res = await fetch('/api/admin/certs/upload', { method: 'POST', body: fd });
+            const data = await res.json();
+            if (data.success) {
+                alert('证书上传成功');
+                document.getElementById('certName').value = '';
+                document.getElementById('certPassword').value = '';
+                document.getElementById('certP12File').value = '';
+                document.getElementById('certProvFile').value = '';
+            } else {
+                alert('证书上传失败: ' + (data.error || (data.cert && data.cert.statusMsg) || '未知错误'));
+            }
+            certLoadList();
+        } catch (e) { alert('证书上传失败: ' + e.message); }
+    }
+
+    async function certDelete(id) {
+        if (!confirm('确定删除该证书？')) return;
+        try {
+            const res = await fetch('/api/admin/certs/' + id, { method: 'DELETE' });
+            const data = await res.json();
+            if (data.success) { certLoadList(); } else { alert('删除失败: ' + data.error); }
+        } catch (e) { alert('删除失败: ' + e.message); }
+    }
+
+    async function appMgrResign(id) {
+        if (certListData.length === 0) await certLoadList();
+        const valid = certListData.filter(c => c.status === 'ok');
+        if (valid.length === 0) { alert('请先上传有效证书'); return; }
+        const options = valid.map((c, i) => (i + 1) + '. ' + c.name + (c.bundleId ? ' (' + c.bundleId + ')' : '')).join('\n');
+        const choice = prompt('选择用于重签名的证书编号：\n' + options, '1');
+        if (!choice) return;
+        const idx = parseInt(choice, 10) - 1;
+        if (isNaN(idx) || idx < 0 || idx >= valid.length) { alert('无效选择'); return; }
+        if (!confirm('确定用「' + valid[idx].name + '」重签名该 IPA？')) return;
+        try {
+            const res = await fetch('/api/admin/apps/' + id + '/resign', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ certId: valid[idx].id })
+            });
+            const data = await res.json();
+            alert(data.success ? '重签名成功' : ('重签名失败: ' + data.error));
+            if (data.success) appMgrLoadAll();
+        } catch (e) { alert('重签名失败: ' + e.message); }
     }
 
     // ==================== APP管理结束 ====================
