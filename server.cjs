@@ -3852,46 +3852,51 @@ async function resignIpa(ipaPath, cert, outPath) {
 // 下载 zsign 到本地工具目录（admin 手动触发）
 async function installZsign() {
     const plat = process.platform, arch = process.arch;
-    // 按平台选出 release 资产名
-    let candidates = [];
+    // 直接用 releases/latest/download 固定 URL，避免 GitHub API 匿名限流(403)
+    let assetName = null;
     if (plat === 'linux') {
-        candidates = arch === 'arm64' ? ['zsign-linux-aarch64.tar.gz', 'zsign-linux-armv7.tar.gz']
-                                      : ['zsign-linux-x86_64.tar.gz', 'zsign-linux-musl-static.tar.gz'];
+        assetName = arch === 'arm64' ? 'zsign-linux-aarch64.tar.gz' : 'zsign-linux-x86_64.tar.gz';
     } else if (plat === 'darwin') {
         if (arch !== 'arm64') {
             throw new Error('macOS Intel(x86_64) 无官方 zsign 包；本机可直接使用 codesign 回退签名，无需安装 zsign。');
         }
-        candidates = ['zsign-macos-arm64.tar.gz'];
+        assetName = 'zsign-macos-arm64.tar.gz';
     } else {
         throw new Error('当前平台(' + plat + ')不支持自动安装，请手动下载 zsign 并放入 storage/tools/ 目录');
     }
 
-    // 查询最新 release 资产
-    const relResp = await fetch('https://api.github.com/repos/zhlynn/zsign/releases/latest', {
-        headers: { 'User-Agent': 'chatroom-app' }
-    });
-    if (!relResp.ok) throw new Error('查询 zsign 版本失败: HTTP ' + relResp.status);
-    const rel = await relResp.json();
-    let asset = null;
-    for (const c of candidates) {
-        asset = (rel.assets || []).find(a => a.name === c);
-        if (asset) break;
-    }
-    if (!asset) throw new Error('未找到匹配当前平台的 zsign 安装包（候选: ' + candidates.join(', ') + '）');
-
+    // 多个下载源依次尝试（主站 + 镜像），应对网络问题
+    const sources = [
+        'https://github.com/zhlynn/zsign/releases/latest/download/' + assetName,
+        'https://ghproxy.net/https://github.com/zhlynn/zsign/releases/latest/download/' + assetName,
+        'https://gh-proxy.com/https://github.com/zhlynn/zsign/releases/latest/download/' + assetName
+    ];
     const dlPath = path.join(TOOLS_DIR, 'zsign_dl.tar.gz');
-    const dlResp = await fetch(asset.browser_download_url, { headers: { 'User-Agent': 'chatroom-app' } });
-    if (!dlResp.ok) throw new Error('下载 zsign 失败: HTTP ' + dlResp.status);
-    fs.writeFileSync(dlPath, Buffer.from(await dlResp.arrayBuffer()));
+    let downloaded = false, lastErr = '';
+    for (const url of sources) {
+        try {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 120000);
+            const dlResp = await fetch(url, { headers: { 'User-Agent': 'chatroom-app' }, redirect: 'follow', signal: controller.signal });
+            clearTimeout(timer);
+            if (!dlResp.ok) { lastErr = 'HTTP ' + dlResp.status; continue; }
+            const buf = Buffer.from(await dlResp.arrayBuffer());
+            if (buf.length < 10000) { lastErr = '文件过小(' + buf.length + ')'; continue; }
+            fs.writeFileSync(dlPath, buf);
+            downloaded = true;
+            break;
+        } catch (e) { lastErr = (e.message || '').slice(0, 80); }
+    }
+    if (!downloaded) {
+        throw new Error('自动下载 zsign 失败（' + lastErr + '）。请手动下载 ' + assetName + '：https://github.com/zhlynn/zsign/releases/latest ，解压后把 zsign 二进制放到 ' + TOOLS_DIR + ' 目录，命名为 ' + (zsignBinaryName() || 'zsign_' + plat + '_' + arch));
+    }
 
-    // 解压（tar.gz）
     const binName = zsignBinaryName() || 'zsign_' + plat + '_' + arch;
     const tmpDir = path.join(TOOLS_DIR, 'zsign_extract');
     if (fs.existsSync(tmpDir)) fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.mkdirSync(tmpDir, { recursive: true });
     await execFileAsync('tar', ['-xzf', dlPath, '-C', tmpDir]);
 
-    // 找二进制文件
     let found = null;
     function walk(dir) {
         for (const f of fs.readdirSync(dir)) {
