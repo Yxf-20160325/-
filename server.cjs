@@ -3838,13 +3838,50 @@ async function resignIpa(ipaPath, cert, outPath, bundleId) {
         const apps = fs.readdirSync(payloadDir).filter(n => n.endsWith('.app'));
         if (!apps.length) throw new Error('IPA 中未找到 .app 目录');
         const appDir = path.join(payloadDir, apps[0]);
+
+        // 已签名 IPA：先移除旧的签名产物，避免残留签名导致安装失败
+        function stripSignatures(dir) {
+            for (const name of fs.readdirSync(dir)) {
+                const fp = path.join(dir, name);
+                let st;
+                try { st = fs.lstatSync(fp); } catch (e) { continue; }
+                if (st.isDirectory()) {
+                    if (name === '_CodeSignature' || name === 'CodeResources') {
+                        try { fs.rmSync(fp, { recursive: true, force: true }); } catch (e) {}
+                    } else if (name.endsWith('.app') || name.endsWith('.framework') || name.endsWith('.appex')) {
+                        stripSignatures(fp); // 递归清理嵌套包
+                    }
+                }
+            }
+        }
+        stripSignatures(appDir);
+
         fs.copyFileSync(provPath, path.join(appDir, 'embedded.mobileprovision'));
         const findArgs = ['find-identity', '-v', '-p', 'codesigning', keychainPath];
         const idOut = (await execFileAsync('security', findArgs)).stdout || '';
         const idMatch = idOut.match(/[A-Fa-f0-9]{40}/);
         const identity = idMatch ? idMatch[0] : '';
         if (!identity) throw new Error('钥匙串中未找到有效签名身份，请检查 p12 证书和密码');
-        await execFileAsync('codesign', ['-f', '-s', identity, '--timestamp=none', appDir], { maxBuffer: 10 * 1024 * 1024 });
+
+        // 递归重签所有嵌套组件（dylib / framework / extension），再签主 app
+        function findNested(target, out) {
+            for (const name of fs.readdirSync(target)) {
+                const fp = path.join(target, name);
+                let st;
+                try { st = fs.lstatSync(fp); } catch (e) { continue; }
+                if (st.isDirectory() && (name.endsWith('.framework') || name.endsWith('.appex'))) {
+                    out.push(fp); findNested(fp, out);
+                } else if (st.isFile() && name.endsWith('.dylib')) {
+                    out.push(fp);
+                }
+            }
+        }
+        const nested = [];
+        findNested(appDir, nested);
+        for (const item of nested) {
+            try { await execFileAsync('codesign', ['-f', '-s', identity, '--timestamp=none', item], { maxBuffer: 10 * 1024 * 1024 }); } catch (e) {}
+        }
+        await execFileAsync('codesign', ['-f', '-s', identity, '--timestamp=none', '--deep', appDir], { maxBuffer: 10 * 1024 * 1024 });
         await execFileAsync('zip', ['-q', '-r', outPath, 'Payload', '-x', '*.DS_Store'], { cwd: work });
         return { success: true, method: 'codesign', identity };
     } finally {
