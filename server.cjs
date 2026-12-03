@@ -3791,7 +3791,7 @@ async function ensureZsign() {
 }
 
 // 从 mobileprovision 提取描述文件里的证书信息（zsign 需要 -m 指定描述文件）
-async function resignIpa(ipaPath, cert, outPath) {
+async function resignIpa(ipaPath, cert, outPath, bundleId) {
     const zsign = await ensureZsign();
     const p12Path = path.join(CERT_DIR, cert.p12File);
     const provPath = path.join(CERT_DIR, cert.mobileprovisionFile);
@@ -3802,7 +3802,10 @@ async function resignIpa(ipaPath, cert, outPath) {
         // 用法: zsign -k p12 -p pass -m provision -o out.ipa -z input.ipa [-b bundleId]
         // zsign 用法: zsign -k p12 -p pass -m provision -o output.ipa <input.ipa>
         // 输入文件是最后的位置参数，不是 -z
-        const args = ['-f', '-k', p12Path, '-p', certPass, '-m', provPath, '-o', outPath, ipaPath];
+        const args = ['-f', '-k', p12Path, '-p', certPass, '-m', provPath, '-o', outPath];
+        // 若指定了自定义 bundle id，签名时同步修改，保证与 OTA plist 一致
+        if (bundleId) args.push('-b', bundleId);
+        args.push(ipaPath);
         const { stdout } = await execFileAsync(zsign, args, { maxBuffer: 20 * 1024 * 1024 });
         return { success: true, method: 'zsign', identity: cert.identityName || '', log: (stdout || '').slice(-500) };
     }
@@ -3846,6 +3849,31 @@ async function resignIpa(ipaPath, cert, outPath) {
         try { if (origListRef.value) await execFileAsync('security', ['list-keychains', '-d', 'user', '-s'].concat(origListRef.value)); } catch (e) {}
         try { await execFileAsync('security', ['delete-keychain', keychainPath]); } catch (e) {}
         try { fs.rmSync(work, { recursive: true, force: true }); } catch (e) {}
+    }
+}
+
+// 加载APP列表
+function loadAppsData() {
+    try {
+        if (fs.existsSync(APPS_DATA_FILE)) {
+            return JSON.parse(fs.readFileSync(APPS_DATA_FILE, 'utf8'));
+        }
+    } catch (error) {
+        console.error('加载APP数据失败:', error);
+    }
+    return { apps: [], pushHistory: [] };
+}
+
+// 保存APP列表
+function saveAppsData(data) {
+    try {
+        const dir = path.dirname(APPS_DATA_FILE);
+        if (!fs.existsSync(dir)) {
+            fs.mkdirSync(dir, { recursive: true });
+        }
+        fs.writeFileSync(APPS_DATA_FILE, JSON.stringify(data, null, 2));
+    } catch (error) {
+        console.error('保存APP数据失败:', error);
     }
 }
 
@@ -4054,11 +4082,11 @@ app.post('/api/admin/apps/:id/resign', async (req, res) => {
 
         const signedName = app.id + '_signed.ipa';
         const out = path.join(APP_DIR, signedName);
-        const result = await resignIpa(src, cert, out);
+        const result = await resignIpa(src, cert, out, app.bundleId);
         app.signedFilename = signedName;
         app.signedByCertId = certId;
         app.signTime = new Date().toISOString();
-        app.bundleId = cert.bundleId || app.bundleId;
+        if (!app.bundleId) app.bundleId = cert.bundleId || null;
         saveAppsData(data);
         res.json({ success: true, message: '重签名成功', app: {
             id: app.id, signed: true, signedAt: app.signTime, bundleId: app.bundleId
@@ -4078,6 +4106,24 @@ app.post('/api/admin/apps/:id/resign', async (req, res) => {
 
 // APP 管理 API - 上传APP
 const appUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_APP_SIZE } });
+// APP 管理 API - 获取APP列表
+app.get('/api/admin/apps/list', (req, res) => {
+    try {
+        const data = loadAppsData();
+        const apps = data.apps.map(app => ({
+            ...app,
+            isSigned: !!(app.signedFilename && fs.existsSync(path.join(APP_DIR, app.signedFilename))),
+            signTime: app.signTime || null,
+            signedByCertId: app.signedByCertId || null,
+            downloadUrl: `/apps/download/${app.id}`
+        }));
+        res.json({ success: true, apps, pushHistory: data.pushHistory || [] });
+    } catch (error) {
+        console.error('获取APP列表失败:', error);
+        res.status(500).json({ success: false, error: '获取APP列表失败' });
+    }
+});
+
 app.post('/api/admin/apps/upload', (req, res) => {
     appUpload.single('appFile')(req, res, (err) => {
         if (err) {
@@ -4092,6 +4138,7 @@ app.post('/api/admin/apps/upload', (req, res) => {
             const version = req.body.version;
             const description = req.body.description || '';
             const packageName = req.body.packageName || '';
+            const bundleId = (req.body.bundleId || '').trim();
             if (!name || !version) {
                 return res.status(400).json({ success: false, error: 'APP名称和版本号不能为空' });
             }
@@ -4106,6 +4153,7 @@ app.post('/api/admin/apps/upload', (req, res) => {
                 name,
                 version,
                 description: (packageName ? packageName + '\n' : '') + description,
+                bundleId: bundleId || null,
                 filename: newFilename,
                 originalName: file.originalname,
                 size: file.size,
@@ -4187,8 +4235,27 @@ app.post('/api/admin/apps/push', express.json(), (req, res) => {
             pushTime: new Date().toISOString()
         };
 
-        // 通过Socket.IO广播给所有在线用户
-        io.emit('app-update-push', pushMessage);
+        // 按推送目标分发
+        let delivered = 0;
+        if (target === 'specific') {
+            // 指定用户：只发给选中的 socketId
+            const ids = Array.isArray(specificUsers) ? specificUsers.filter(Boolean) : [];
+            if (ids.length === 0) {
+                return res.status(400).json({ success: false, error: '请选择要推送的用户' });
+            }
+            ids.forEach(function (sid) {
+                if (io.sockets.sockets.get(sid)) { io.to(sid).emit('app-update-push', pushMessage); delivered++; }
+            });
+        } else if (target === 'online') {
+            // 仅当前在线用户
+            const onlineIds = Array.from(io.sockets.sockets.keys());
+            onlineIds.forEach(function (sid) { io.to(sid).emit('app-update-push', pushMessage); delivered++; });
+        } else {
+            // 全体（含后续重连用户靠客户端 check-update 拉取，这里广播在线）
+            io.emit('app-update-push', pushMessage);
+            delivered = io.sockets.sockets.size;
+        }
+        pushMessage.delivered = delivered;
 
         // 记录推送历史
         data.pushHistory = data.pushHistory || [];
@@ -4213,7 +4280,7 @@ app.post('/api/admin/apps/push', express.json(), (req, res) => {
 
         saveAppsData(data);
 
-        res.json({ success: true, message: '推送成功', pushRecord: data.pushHistory[0] });
+        res.json({ success: true, message: '推送成功', delivered: pushMessage.delivered, pushRecord: data.pushHistory[0] });
     } catch (error) {
         console.error('推送APP失败:', error);
         res.status(500).json({ success: false, error: '推送APP失败' });

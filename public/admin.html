@@ -3371,6 +3371,10 @@
                         <input type="text" id="appMgrPackageName" placeholder="例如：com.example.app" style="padding: 10px; border: 2px solid #dee2e6; border-radius: 8px; font-size: 14px; width: 100%; box-sizing: border-box;">
                     </div>
                     <div class="input-group" style="margin-bottom: 12px;">
+                        <label>Bundle ID（可选，iOS 自定义，例如：com.example.chat）</label>
+                        <input type="text" id="appMgrBundleId" placeholder="留空则用证书/默认值，OTA 安装须与签名一致" style="padding: 10px; border: 2px solid #dee2e6; border-radius: 8px; font-size: 14px; width: 100%; box-sizing: border-box;">
+                    </div>
+                    <div class="input-group" style="margin-bottom: 12px;">
                         <label>描述（可选）</label>
                         <textarea id="appMgrDescription" placeholder="APP描述或更新说明" rows="3" style="padding: 10px; border: 2px solid #dee2e6; border-radius: 8px; font-size: 14px; width: 100%; box-sizing: border-box; resize: vertical;"></textarea>
                     </div>
@@ -3405,7 +3409,14 @@
                     <select id="appMgrPushTarget" style="padding: 10px; border: 2px solid #dee2e6; border-radius: 8px; font-size: 14px; width: 100%; box-sizing: border-box;">
                         <option value="all">全体用户</option>
                         <option value="online">当前在线用户</option>
+                        <option value="specific">指定用户</option>
                     </select>
+                </div>
+                <div class="input-group" id="appMgrSpecificUsersBox" style="margin-bottom: 12px; display: none; flex-direction: column;">
+                    <label>选择用户（可多选）</label>
+                    <div id="appMgrUserList" style="max-height:180px;overflow-y:auto;border:1px solid #dee2e6;border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:6px;">
+                        <div style="color:#999;font-size:13px;">加载中…</div>
+                    </div>
                 </div>
                 <div class="input-group" style="margin-bottom: 12px;">
                     <label>
@@ -11523,6 +11534,7 @@ if (typeof userSettings !== 'undefined') {
         formData.append('name', document.getElementById('appMgrName').value);
         formData.append('version', document.getElementById('appMgrVersion').value);
         formData.append('packageName', document.getElementById('appMgrPackageName').value);
+        formData.append('bundleId', document.getElementById('appMgrBundleId').value);
         formData.append('description', document.getElementById('appMgrDescription').value);
         const fileInput = document.getElementById('appMgrFile');
         if (fileInput.files.length > 0) {
@@ -11588,6 +11600,33 @@ if (typeof userSettings !== 'undefined') {
         });
     }
 
+    document.addEventListener('DOMContentLoaded', function () {
+        const sel = document.getElementById('appMgrPushTarget');
+        if (sel) sel.addEventListener('change', appMgrToggleTargetBox);
+    });
+    function appMgrToggleTargetBox() {
+        const t = document.getElementById('appMgrPushTarget');
+        const box = document.getElementById('appMgrSpecificUsersBox');
+        if (t && box) box.style.display = (t.value === 'specific') ? 'flex' : 'none';
+    }
+
+    function appMgrLoadUsersForPush() {
+        const box = document.getElementById('appMgrUserList');
+        if (!box) return;
+        const users = (typeof originalUsers !== 'undefined' && originalUsers) ? originalUsers : [];
+        if (!users.length) {
+            box.innerHTML = '<div style="color:#999;font-size:13px;">暂无在线用户数据，可先到「用户管理」刷新</div>';
+            return;
+        }
+        box.innerHTML = users.map(function (u) {
+            return '<label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;">' +
+                '<input type="checkbox" class="appMgrPushUserChk" value="' + escapeHtml(u.socketId) + '">' +
+                '<span>' + escapeHtml(u.username) + '</span>' +
+                (u.clientLabel ? '<span style="color:#999;font-size:11px;">(' + escapeHtml(u.clientLabel) + ')</span>' : '') +
+                '</label>';
+        }).join('');
+    }
+
     function appMgrShowPush(id) {
         const app = appMgrCurrentApps.find(a => a.id === id);
         if (!app) return;
@@ -11598,6 +11637,9 @@ if (typeof userSettings !== 'undefined') {
         `;
         document.getElementById('appMgrPushTitle').value = app.name + ' 有新版本';
         document.getElementById('appMgrPushContent').value = '版本 ' + app.version + ' 可用，点击下载安装';
+        document.getElementById('appMgrPushTarget').value = 'all';
+        appMgrToggleTargetBox();
+        appMgrLoadUsersForPush();
         document.getElementById('appMgrPushModal').style.display = 'block';
     }
 
@@ -11611,11 +11653,16 @@ if (typeof userSettings !== 'undefined') {
         const content = document.getElementById('appMgrPushContent').value;
         const target = document.getElementById('appMgrPushTarget').value;
         const forceUpdate = document.getElementById('appMgrPushForce').checked;
+        const specificUsers = [];
+        if (target === 'specific') {
+            document.querySelectorAll('.appMgrPushUserChk:checked').forEach(function (c) { specificUsers.push(c.value); });
+            if (specificUsers.length === 0) { alert('请至少选择一个用户'); return; }
+        }
 
         fetch('/api/admin/apps/push', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ appId, title, content, target, forceUpdate })
+            body: JSON.stringify({ appId, title, content, target, specificUsers, forceUpdate })
         })
             .then(r => r.json())
             .then(data => {
