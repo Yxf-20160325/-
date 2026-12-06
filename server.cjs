@@ -4421,10 +4421,19 @@ app.get('/api/apps/check-update', (req, res) => {
 });
 
 // iOS APP安装API（生成manifest.plist并重定向到itms-services）
+// 生成对外的 baseUrl：Render 等反向代理下 req.protocol 是 http，
+// 必须优先读 x-forwarded-proto，否则 OTA 安装清单里的 URL 会是 http（iOS 拒绝安装）
+function getBaseUrl(req) {
+    const proto = (req.headers['x-forwarded-proto'] || '').split(',')[0].trim()
+        || (req.secure ? 'https' : 'http');
+    const host = req.headers['x-forwarded-host'] || req.get('host');
+    return `${proto}://${host}`;
+}
+
 app.get('/apps/install/:id', (req, res) => {
     try {
         const { id } = req.params;
-        const baseUrl = `${req.protocol}://${req.get('host')}`;
+        const baseUrl = getBaseUrl(req);
         const data = loadAppsData();
         const app = data.apps.find(a => a.id === id);
 
@@ -4501,7 +4510,7 @@ app.get('/apps/install/:id', (req, res) => {
 app.get('/apps/itms/:id', (req, res) => {
     try {
         const { id } = req.params;
-        const baseUrl = `${req.protocol}://${req.get('host')}`;
+        const baseUrl = getBaseUrl(req);
 
         // 重定向到itms-services协议
         res.redirect(`itms-services://?action=download-manifest&url=${encodeURIComponent(baseUrl + '/apps/install/' + id)}`);
@@ -4515,7 +4524,7 @@ app.get('/apps/itms/:id', (req, res) => {
 app.get('/api/apps/install-link/:id', (req, res) => {
     try {
         const { id } = req.params;
-        const baseUrl = `${req.protocol}://${req.get('host')}`;
+        const baseUrl = getBaseUrl(req);
 
         res.json({
             success: true,
@@ -10928,6 +10937,15 @@ io.on('connection', (socket) => {
      * @param {string} gameType        游戏类型
      */
     function pcCreateAndStartGame(playerSocketId, user, gameType) {
+        // AI 游戏总开关：被管理员禁用后，拒绝创建任何新的 AI 游戏
+        if (!aiGamesEnabled) {
+            io.to(playerSocketId).emit('game-invite-error', {
+                message: '管理员已禁用 AI 游戏，暂时无法与 AI 对战'
+            });
+            console.log(`[PC] AI 游戏已被禁用，拒绝为 ${user.username} 创建 ${gameType}`);
+            return;
+        }
+
         const pcCreator = { username: PC_USERNAME, socketId: PC_SOCKET_ID };
 
         if (gameType === 'gomoku') {
@@ -12961,6 +12979,11 @@ io.on('connection', (socket) => {
         if (user && data.userId && data.gameType) {
             // ===== PC 虚拟账户：自动接受邀请 =====
             if (data.userId === PC_SOCKET_ID) {
+                // AI 游戏总开关：禁用时直接拒绝邀请，不下发"已接受"
+                if (!aiGamesEnabled) {
+                    socket.emit('game-invitation-error', { message: '管理员已禁用 AI 游戏' });
+                    return;
+                }
                 const pcAcceptedGameTypes = ['gomoku', 'guess-number', 'rps', 'bomb', 'go', 'snake'];
                 if (!pcAcceptedGameTypes.includes(data.gameType)) {
                     socket.emit('game-invitation-error', { message: `pc 暂不支持「${data.gameType}」游戏` });

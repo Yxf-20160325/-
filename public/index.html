@@ -1872,12 +1872,14 @@
             }
             
             .action-btn {
-                width: 48px;
-                height: 48px;
-                min-width: 48px;
-                min-height: 48px;
+                /* 缩小按钮：8 个按钮在 375px 屏内一行放下（8*36 + 7*4 = 316px） */
+                width: 36px;
+                height: 36px;
+                min-width: 36px;
+                min-height: 36px;
                 flex-shrink: 0;
-                font-size: 20px;
+                font-size: 15px;
+                padding: 0;
             }
             
             #chatForm {
@@ -1895,12 +1897,13 @@
             .action-buttons {
                 order: -1;
                 width: 100%;
-                justify-content: flex-start;
-                gap: 10px;
-                margin-bottom: 10px;
-                flex-wrap: nowrap;
-                overflow-x: auto;
-                padding-bottom: 5px;
+                justify-content: space-between;
+                gap: 4px;
+                margin-bottom: 8px;
+                /* 改为换行显示，避免按钮挤成一行需要横向滚动 */
+                flex-wrap: wrap;
+                overflow: visible;
+                padding-bottom: 0;
             }
             
             .action-buttons::-webkit-scrollbar {
@@ -3284,6 +3287,18 @@
 
         /* 小屏手机适配 */
         @media (max-width: 480px) {
+            /* 输入栏按钮再缩小，确保小屏不溢出 */
+            .action-btn {
+                width: 34px;
+                height: 34px;
+                min-width: 34px;
+                min-height: 34px;
+                font-size: 14px;
+            }
+            .action-buttons {
+                gap: 5px;
+            }
+
             /* 插件列表 */
             #pluginList {
                 max-height: 200px;
