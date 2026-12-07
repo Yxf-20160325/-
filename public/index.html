@@ -7444,10 +7444,11 @@
                 // 超时配置
                 timeout: 20000,
                 
-                // 传输方式 - App 环境固定使用 polling+websocket
-                transports: (isNativeApp || window.location.protocol === 'https:')
-                    ? ['websocket', 'polling']
-                    : ['polling', 'websocket'],
+                // 传输方式：polling 优先！
+                // WebSocket 在部分网络/代理环境下握手会失败（net::ERR_PROXY），
+                // 且 Socket.IO 一旦把 websocket 排在首位而失败，不会降级到 polling，导致永久连不上。
+                // polling 是最稳的兜底，连接成功后再自动升级（upgrade: true）。
+                transports: ['polling', 'websocket'],
                 
                 // 升级配置
                 upgrade: true,
@@ -15826,7 +15827,11 @@ api.log('消息工具条已加载：每条消息旁边都有 点赞/复制/私�
         if (typeof socket !== 'undefined' && socket) {
             socket.on('username-changed', (data) => {
                 username = data.username;
-                document.getElementById('usernameDisplay').textContent = username;
+                // 保护：usernameDisplay 元素可能不存在（不同页面布局），避免抛异常中断后续逻辑
+                const usernameDisplayEl = document.getElementById('usernameDisplay');
+                if (usernameDisplayEl) {
+                    usernameDisplayEl.textContent = username;
+                }
                 if (profileUsernameInput) {
                     profileUsernameInput.value = '';
                 }
@@ -20238,7 +20243,7 @@ api.log('消息工具条已加载：每条消息旁边都有 点赞/复制/私�
             currentStickerTab = tabName;
             
             tabs.forEach(tab => tab.classList.remove('active'));
-            document.querySelector(`[data-sticker-tab="${tabName}"]`).classList.add('active');
+            const _stTab = document.querySelector(`[data-sticker-tab="${tabName}"]`); if (_stTab) _stTab.classList.add('active');
             
             if (tabName === 'preset') {
                 if (presetContent) presetContent.style.display = 'block';
@@ -20581,7 +20586,10 @@ api.log('消息工具条已加载：每条消息旁边都有 点赞/复制/私�
             emojiCategories.forEach(category => {
                 category.classList.remove('active');
             });
-            document.querySelector(`[data-category="${categoryName}"]`).classList.add('active');
+            const activeCategoryBtn = document.querySelector(`[data-category="${categoryName}"]`);
+            if (activeCategoryBtn) {
+                activeCategoryBtn.classList.add('active');
+            }
             
             // 加载对应分类的表情
             loadEmojis(categoryName);
@@ -26252,7 +26260,12 @@ api.log('消息工具条已加载：每条消息旁边都有 点赞/复制/私�
         
         // 更新AI模型配置显示
         function updateAIModelConfig() {
-            const selectedModel = document.querySelector('input[name="aiModel"]:checked').value;
+            const modelRadio = document.querySelector('input[name="aiModel"]:checked');
+            if (!modelRadio) {
+                // 没有选中任何模型时直接返回，避免抛 Cannot read properties of null
+                return;
+            }
+            const selectedModel = modelRadio.value;
             const glm4Config = document.getElementById('glm4Config');
             const deepseekConfig = document.getElementById('deepseekConfig');
             const siliconflowConfig = document.getElementById('siliconflowConfig');
@@ -27935,9 +27948,18 @@ api.log('消息工具条已加载：每条消息旁边都有 点赞/复制/私�
             // 将权限字符串解析为对象，处理HTML实体编码
             let parsedPermissions = permissions;
             if (typeof permissions === 'string') {
-                // 先替换HTML实体编码，然后解析JSON
-                const decodedPermissions = permissions.replace(/&quot;/g, '"');
-                parsedPermissions = JSON.parse(decodedPermissions);
+                // 先替换HTML实体编码，然后解析JSON（加保护：格式异常时回退为默认权限，避免整个用户详情弹窗崩溃）
+                try {
+                    const decodedPermissions = permissions.replace(/&quot;/g, '"');
+                    parsedPermissions = JSON.parse(decodedPermissions);
+                } catch (e) {
+                    console.warn('[showUserDetail] 权限数据解析失败，使用默认值:', e.message, permissions);
+                    parsedPermissions = {};
+                }
+            }
+            // 确保 parsedPermissions 是对象，避免后续属性访问报错
+            if (!parsedPermissions || typeof parsedPermissions !== 'object') {
+                parsedPermissions = {};
             }
             
             usersModal.classList.remove('active');
