@@ -16819,6 +16819,15 @@ api.log('消息工具条已加载：每条消息旁边都有 点赞/复制/私�
             
             // 处理通话请求
             handleCallRequest(data) {
+                // 只处理与当前等待通话匹配的请求；若已在通话且 callId 不一致则拒绝
+                if (data.callId && this.currentCallId && data.callId !== this.currentCallId) {
+                    console.warn('忽略不匹配的通话请求:', data.callId, this.currentCallId);
+                    this.socket.emit('call-reject', {
+                        targetSocketId: data.from,
+                        callId: data.callId
+                    });
+                    return;
+                }
                 // 保存通话信息，但不立即进入通话状态
                 this.currentCallId = data.callId;
                 this.currentCallType = data.type;
@@ -16840,9 +16849,17 @@ api.log('消息工具条已加载：每条消息旁边都有 点赞/复制/私�
             
             // 处理通话接受
             handleCallAccepted(data) {
+                // 只处理当前通话的回应，丢弃旧包/重复包
+                if (data.callId && this.currentCallId && data.callId !== this.currentCallId) {
+                    console.warn('忽略不匹配的 call-accepted:', data.callId, this.currentCallId);
+                    return;
+                }
+                // 校正通话类型，避免服务端回传 audio 覆盖视频通话
+                if (data.type || data.callType) {
+                    this.currentCallType = data.type || data.callType;
+                }
                 // 隐藏等待提示
                 this.hideWaitingPrompt();
-                
                 // 确保设置为通话中状态
                 this.isInCall = true;
                 
@@ -16905,10 +16922,28 @@ api.log('消息工具条已加载：每条消息旁边都有 点赞/复制/私�
                 this.currentCallMethod = 'webrtc';
                 this.pendingOffer = null;
                 this.pendingIceCandidates = null;
+                // 清理残留定时器与跨通话状态，避免干扰下一次通话
+                if (this.iceCheckTimer) {
+                    clearInterval(this.iceCheckTimer);
+                    this.iceCheckTimer = null;
+                }
+                if (this._iceDisconnectedTimer) {
+                    clearTimeout(this._iceDisconnectedTimer);
+                    this._iceDisconnectedTimer = null;
+                }
+                this._iceRestartedForRelay = false;
+                this.socketMediaQueue = [];
+                this.socketMimeType = null;
+                this.isMediaSourceOpen = false;
             }
             
             // 处理通话结束
             handleCallEnded(data) {
+                // 只处理与当前通话匹配的结束事件
+                if (data.callId && this.currentCallId && data.callId !== this.currentCallId) {
+                    console.warn('忽略不匹配的通话结束:', data.callId, this.currentCallId);
+                    return;
+                }
                 // 更新对方的通话状态（兼容 from 和 fromSocketId 两种字段名）
                 const fromId = data.from || data.fromSocketId;
                 if (fromId) {
@@ -16978,7 +17013,8 @@ api.log('消息工具条已加载：每条消息旁边都有 点赞/复制/私�
                 this.socket.emit('call-accept', {
                     targetSocketId: this.currentCallTargetSocketId,
                     callId: this.currentCallId,
-                    callMethod: this.currentCallMethod
+                    callMethod: this.currentCallMethod,
+                    callType: this.currentCallType
                 });
                 
                 // 显示视频容器
@@ -18817,6 +18853,20 @@ api.log('消息工具条已加载：每条消息旁边都有 点赞/复制/私�
             // 创建WebRTC PeerConnection
             createPeerConnection() {
                 console.log('创建新的PeerConnection');
+                // 幂等：已有活跃连接不再重复创建（避免覆盖 remoteDescription/候选/已加轨道）
+                if (this.peerConnection && this.peerConnection.signalingState !== 'closed') {
+                    console.log('peerConnection 已存在，跳过重复创建');
+                    return this.peerConnection;
+                }
+                // 关闭并清理旧连接，避免重复创建覆盖
+                if (this.peerConnection) {
+                    try { this.peerConnection.close(); } catch (e) {}
+                    this.peerConnection = null;
+                }
+                if (this.streamCheckInterval) {
+                    clearInterval(this.streamCheckInterval);
+                    this.streamCheckInterval = null;
+                }
                 // 针对移动网络优化的配置
                 const rtcConfig = {
                     iceServers: this.iceServers.iceServers,
@@ -19255,6 +19305,26 @@ api.log('消息工具条已加载：每条消息旁边都有 点赞/复制/私�
             }
             
             // 处理媒体流数据
+                // 接收中继切换控制：对方将通话降级为 socket.io 中继模式
+                if (data.type === 'switch-to-relay') {
+                    console.log('收到对方切换到中继模式，callId:', data.callId);
+                    this.currentCallMethod = 'socket.io';
+                    if (this.peerConnection) {
+                        try { this.peerConnection.close(); } catch (e) {}
+                        this.peerConnection = null;
+                    }
+                    if (this.iceCheckTimer) {
+                        clearInterval(this.iceCheckTimer);
+                        this.iceCheckTimer = null;
+                    }
+                    if (!this.localStream) {
+                        this.initMediaStream();
+                    } else {
+                        this.initMediaSource();
+                        this.startSocketMediaStream();
+                    }
+                    return;
+                }
             handleCallMedia(data) {
                 if (this.currentCallMethod === 'webrtc') {
                     // WebRTC方式处理媒体数据
@@ -19354,8 +19424,8 @@ api.log('消息工具条已加载：每条消息旁边都有 点赞/复制/私�
                             if (!this.peerConnection) {
                                 this.createPeerConnection();
                             } else {
-                                // 确保本地轨道已添加到peerConnection
-                                const existingTracks = this.peerConnection.getSenders().map(sender => sender.track.id);
+                const existingTracks = this.peerConnection.getSenders().map(s => s.track && s.track.id).filter(Boolean);
+                stream.getTracks().forEach(track => {
                                 stream.getTracks().forEach(track => {
                                     if (!existingTracks.includes(track.id)) {
                                         this.peerConnection.addTrack(track, stream);
@@ -19376,7 +19446,7 @@ api.log('消息工具条已加载：每条消息旁边都有 点赞/复制/私�
                 }
                 
                 // 确保本地媒体流已添加到peerConnection
-                const existingTracks = this.peerConnection.getSenders().map(sender => sender.track.id);
+                const existingTracks = this.peerConnection.getSenders().map(s => s.track && s.track.id).filter(Boolean);
                 this.localStream.getTracks().forEach(track => {
                     if (!existingTracks.includes(track.id)) {
                         this.peerConnection.addTrack(track, this.localStream);

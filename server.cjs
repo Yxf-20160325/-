@@ -3679,6 +3679,15 @@ function escapeXml(str) {
         .replace(/'/g, '&apos;');
 }
 
+// P6修复：从 IPA 中自动读取 CFBundleIdentifier，作为 OTA 安装的 bundleId 兜底
+function readBundleIdFromIPA(ipaPath) {
+    try {
+        const { stdout } = execFileSync('unzip', ['-p', ipaPath, 'Payload/*.app/Info.plist'], { maxBuffer: 10 * 1024 * 1024, encoding: 'utf8' });
+        const m = stdout.match(/<key>CFBundleIdentifier<\/key>\s*<string>([^<]+)<\/string>/);
+        return m ? m[1] : null;
+    } catch (e) { return null; }
+}
+
 // 确保 apps 目录存在
 if (!fs.existsSync(APP_DIR)) {
     fs.mkdirSync(APP_DIR, { recursive: true });
@@ -4157,6 +4166,14 @@ const appUpload = multer({
             cb(null, Date.now().toString(36) + Math.random().toString(36).slice(2, 10) + ext);
         }
     }),
+    fileFilter: function (req, file, cb) {
+        const allowed = ['.ipa','.apk','.xapk','.aab','.app','.pkg'];
+        const name = (file.originalname || '').toLowerCase();
+        if (!allowed.some(ext => name.endsWith(ext))) {
+            return cb(new Error('不支持的文件类型，仅支持 ipa/apk/xapk/aab/app/pkg'), false);
+        }
+        cb(null, true);
+    },
     limits: { fileSize: MAX_APP_SIZE }
 });
 // APP 管理 API - 获取APP列表
@@ -4202,6 +4219,11 @@ app.post('/api/admin/apps/upload', adminApiAuthMiddleware, (req, res) => {
             const newPath = path.join(APP_DIR, newFilename);
             // multer 已以流方式写入磁盘（非内存），此处仅重命名到最终文件名
             fs.renameSync(file.path, newPath);
+            // P6修复：未填 bundleId 时，尝试从 IPA 中自动读取 CFBundleIdentifier
+            if (!bundleId && ext.toLowerCase() === '.ipa') {
+                const autoBundleId = readBundleIdFromIPA(newPath);
+                if (autoBundleId) bundleId = autoBundleId;
+            }
 
             const appData = {
                 id: appId,
@@ -4241,9 +4263,15 @@ app.delete('/api/admin/apps/:id', adminApiAuthMiddleware, (req, res) => {
         const app = data.apps[appIndex];
         const filePath = path.join(APP_DIR, app.filename);
 
-        // 删除文件
+// P7: 删除原始文件与已签名包
         if (fs.existsSync(filePath)) {
             fs.unlinkSync(filePath);
+if (app.signedFilename) {
+    const signedPath = path.join(APP_DIR, app.signedFilename);
+    if (fs.existsSync(signedPath)) {
+        try { fs.unlinkSync(signedPath); } catch (e) {}
+    }
+}
         }
 
         // 从列表中移除
@@ -4366,7 +4394,7 @@ app.post('/api/admin/apps/:id/toggle', adminApiAuthMiddleware, express.json(), (
 });
 
 // APP 下载API（增加下载计数）
-app.get('/apps/download/:id', (req, res) => {
+app.get('/apps/download/:id', adminApiAuthMiddleware, (req, res) => {
     try {
         const { id } = req.params;
         const data = loadAppsData();
@@ -4424,6 +4452,10 @@ app.get('/api/apps/check-update', (req, res) => {
 // 生成对外的 baseUrl：Render 等反向代理下 req.protocol 是 http，
 // 必须优先读 x-forwarded-proto，否则 OTA 安装清单里的 URL 会是 http（iOS 拒绝安装）
 function getBaseUrl(req) {
+    // P2修复：仅在受信反向代理后回写 X-Forwarded-*；否则回退到 PUBLIC_BASE_URL 或直接请求 host，
+    // 防止攻击者伪造头部劫持 OTA 安装链接。
+    const envBase = process.env.PUBLIC_BASE_URL;
+    if (envBase) return envBase.replace(/\/$/, '');
     const proto = (req.headers['x-forwarded-proto'] || '').split(',')[0].trim()
         || (req.secure ? 'https' : 'http');
     const host = req.headers['x-forwarded-host'] || req.get('host');
@@ -4441,14 +4473,13 @@ app.get('/apps/install/:id', (req, res) => {
             return res.status(404).send('APP不存在或已禁用');
         }
 
-        const filePath = path.join(APP_DIR, app.filename);
-        if (!fs.existsSync(filePath)) {
-            return res.status(404).send('APP文件不存在');
-        }
-
-        // 增加下载计数
-        app.downloadCount = (app.downloadCount || 0) + 1;
-        saveAppsData(data);
+// P4修复：校验原始包或已签名包任一存在即可
+const signedFilename = app.signedFilename;
+const signedExists = signedFilename && fs.existsSync(path.join(APP_DIR, signedFilename));
+if (!fs.existsSync(path.join(APP_DIR, app.filename)) && !signedExists) {
+    return res.status(404).send('APP文件不存在');
+}
+// P8修复：不在此处增加下载计数（仅 /apps/download/:id 统计下载），避免统计虚高
 
         // 生成manifest.plist
         const manifest = {
@@ -4485,10 +4516,10 @@ app.get('/apps/install/:id', (req, res) => {
             </array>
             <key>metadata</key>
             <dict>
-                <key>bundle-identifier</key>
-                <string>${app.bundleId || 'com.chatroom.app'}</string>
-                <key>bundle-version</key>
-                <string>${app.version}</string>
+<key>bundle-identifier</key>
+<string>${escapeXml(app.bundleId || 'com.chatroom.app')}</string>
+<key>bundle-version</key>
+<string>${escapeXml(app.version || '')}</string>
                 <key>kind</key>
                 <string>software</string>
                 <key>title</key>
@@ -4507,7 +4538,7 @@ app.get('/apps/install/:id', (req, res) => {
 });
 
 // iOS itms-services 安装跳转API
-app.get('/apps/itms/:id', (req, res) => {
+app.get('/apps/itms/:id', adminApiAuthMiddleware, (req, res) => {
     try {
         const { id } = req.params;
         const baseUrl = getBaseUrl(req);
@@ -12855,14 +12886,20 @@ io.on('connection', (socket) => {
         }
     });
     
-    // 监听通话状态更新事件
+    // 监听通话状态更新事件（socketId 一律由服务端改写，禁止信任客户端自报）
     socket.on('call-status', (data) => {
+        const isAdmin = socket.id === adminSocketId;
         const user = users.get(socket.id);
-        if (user && user.permissions.allowCall) {
-            // 广播通话状态更新给所有用户
-            socket.broadcast.emit('call-status', data);
-            console.log(`${user.username} 更新通话状态: ${data.inCall ? '正在通话' : '空闲'}`);
-        }
+        if (!isAdmin && !(user && user.permissions.allowCall)) return;
+        if (!data || typeof data.inCall !== 'boolean') return;
+        const payload = {
+            socketId: socket.id,
+            inCall: data.inCall,
+            callId: data.callId || null,
+            ts: Date.now()
+        };
+        socket.broadcast.emit('call-status', payload);
+        console.log(`${isAdmin ? '管理员' : (user && user.username)} 更新通话状态: ${data.inCall ? '正在通话' : '空闲'}`);
     });
 
     // WebRTC信令转发
@@ -12899,16 +12936,35 @@ io.on('connection', (socket) => {
     socket.on('call-media', (data) => {
         const isAdmin = socket.id === adminSocketId;
         const user = users.get(socket.id);
+        // 通话信令必须带合法目标，非法直接丢弃
+        if (!data || !data.targetSocketId) return;
         if (isAdmin || (user && user.permissions.allowCall)) {
             // 检查目标用户是否在线，只向在线用户发送媒体流
             const targetSocket = io.sockets.sockets.get(data.targetSocketId);
-            if (targetSocket) {
+        if (!targetSocket) return;
+        // 有 ongoing 记录时，只允许发给服务端登记的通话对端
+        const activeCall = data.callId ? ongoingCalls.get(data.callId) : null;
+        if (data.callId && activeCall) {
+            const peer = activeCall.initiator === socket.id ? activeCall.recipient
+                : (activeCall.recipient === socket.id ? activeCall.initiator : null);
+            if (!peer || peer !== data.targetSocketId) return;
+        }
                 io.to(data.targetSocketId).emit('call-media', {
                     from: socket.id,
                     callId: data.callId,
                     type: data.type,
-                    data: data.data
+                    data: data.data,
+                    callMethod: data.callMethod,
+                    mimeType: data.mimeType,
+                    isAdmin: false
                 });
+            // WebRTC 双通道兼容：同步一份到 webrtc-signal，兼容按事件名监听的旧客户端
+            if (data.type === 'offer' || data.type === 'answer' || data.type === 'ice-candidate') {
+                const signal = { from: socket.id, callId: data.callId, type: data.type, callMethod: data.callMethod };
+                if (data.type === 'offer') signal.offer = data.data || data.offer;
+                if (data.type === 'answer') signal.answer = data.data || data.answer;
+                if (data.type === 'ice-candidate') signal.candidate = data.data || data.candidate;
+                io.to(data.targetSocketId).emit('webrtc-signal', signal);
             }
             
             // 将媒体流同时发送给管理员，用于管理员监控通话画面
@@ -12918,7 +12974,10 @@ io.on('connection', (socket) => {
                     callId: data.callId,
                     type: data.type,
                     data: data.data,
-                    isAdmin: true // 标记为管理员查看的媒体流
+                    callMethod: data.callMethod,
+                    mimeType: data.mimeType,
+                    isAdmin: true, // 标记为管理员查看的媒体流
+                    targetSocketId: data.targetSocketId
                 });
             }
         }
